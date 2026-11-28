@@ -40,6 +40,21 @@ object PlaybackFlags {
     var forceKernelForHdr10: Boolean = false
 
     /**
+     * 起播后核对真实码流：Emby 登记的格式不对，按实际更换解码器（父亲 2026-11-28 定）。
+     *
+     * 两种纠错各占一个标志，只在本次播放内有效（换片时清掉）：
+     *   · [forceHdr10SelfPipe]：登记说普通色域、实际码流是 HDR10（PQ）→ 下一拍起播走 HDR10 自管路；
+     *   · [vetoHdr10SelfPipe]：登记说 HDR10、实际码流不是 → 禁止走自管路，交回系统播放器。
+     *
+     * 纠错只做一次：切换本身要重起播，反复纠会变成来回切。
+     */
+    @Volatile
+    var forceHdr10SelfPipe: Boolean = false
+
+    @Volatile
+    var vetoHdr10SelfPipe: Boolean = false
+
+    /**
      * 本条片源是纯 HDR10（非杜比，PQ/BT.2020）。
      *
      * 父亲 2026-11-23 定：HDR10 走**自管解码 + 渲染层做颜色**（全包），
@@ -114,6 +129,15 @@ object PlaybackFlags {
      * 画质菜单显示哪套档位（父亲 2026-11-07 现场：网页里播普通片，
      * 菜单还是上一部杜比片的 1920/1280 两档）。
      */
+    /**
+     * 格式纠错结果属于哪一部片子。
+     *
+     * 纠错要重起播，而重起播会走换片清场（[clearSourceFormat]）；纠错标志若跟着被清，
+     * 重播后又发现不一致、再纠一次，就成了来回切。所以纠错结果单独按片号保存：
+     * 同一部重播时保留，换到别的片子自动作废。
+     */
+    var hdr10CorrectMediaId: String = ""
+
     fun clearSourceFormat() {
         dolbyVisionSource = false
         dolbyVisionProfile = null

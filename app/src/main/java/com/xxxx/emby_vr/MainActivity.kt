@@ -397,6 +397,9 @@ class MainActivity : ComponentActivity() {
     /* "内核尺寸与片源不符"这条日志的节流时刻 */
     private var untrustedSizeLogAtMs = 0L
 
+    /* 本次播放已经做过格式纠错（每部片只纠一次，避免来回切） */
+    private var hdr10Corrected = false
+
     /* 速率估计窗口（只在主线程采样里读写）：起点位置与时刻，以及平滑后的速率 */
     private var clockRate = 1.0f
     private var rateWinPosMs = 0L
@@ -3430,6 +3433,15 @@ class MainActivity : ComponentActivity() {
         keepPosition: Boolean = false,
     ) {
         /*
+         * 格式纠错结果按片号保留（父亲 2026-11-28）：同一部片纠错后重播要沿用结论，
+         * 换到别的片子才作废 —— 否则重播时结论被清、再纠一次，就成了来回切。
+         */
+        if (com.xxxx.emby_vr.player.PlaybackFlags.hdr10CorrectMediaId != mediaId) {
+            com.xxxx.emby_vr.player.PlaybackFlags.hdr10CorrectMediaId = mediaId
+            com.xxxx.emby_vr.player.PlaybackFlags.forceHdr10SelfPipe = false
+            com.xxxx.emby_vr.player.PlaybackFlags.vetoHdr10SelfPipe = false
+        }
+        /*
          * 切字幕 / 音轨 / 质量 / 缓冲：从当前位置**回退 10 秒**重新起播
          * （父亲 2026-10-06 晚定：不要从头，也不要正好卡在刚才那一句上）。
          * 下限 0，避免刚开头就倒退成负数。
@@ -4619,7 +4631,14 @@ class MainActivity : ComponentActivity() {
                 ).readLines().firstOrNull { it.startsWith("videopipe=") }
                     ?.substringAfter("=")?.trim()?.toIntOrNull() == 1
             }.getOrDefault(false) || com.xxxx.emby_vr.vr.VrTuning.videoPipeOn
-            val hdr10ToPipe = com.xxxx.emby_vr.player.PlaybackFlags.hdr10Source && pipeOnEarly &&
+            /*
+             * HDR10 走自管路的判定：以 Emby 登记的格式为准，
+             * 加上起播后核对出来的纠错标志（父亲 2026-11-28 定：登记错了就按实际换）。
+             */
+            val hdr10Declared = com.xxxx.emby_vr.player.PlaybackFlags.hdr10Source
+            val hdr10Flagged = com.xxxx.emby_vr.player.PlaybackFlags.forceHdr10SelfPipe
+            val hdr10Vetoed = com.xxxx.emby_vr.player.PlaybackFlags.vetoHdr10SelfPipe
+            val hdr10ToPipe = (hdr10Declared || hdr10Flagged) && !hdr10Vetoed && pipeOnEarly &&
                 com.xxxx.emby_vr.vr.VrTuning.value(this, "hdr10_to_mpv")?.trim() != "0"
             /*
              * 本次画面是否由自管路接管（P5 或 HDR10）。
@@ -6205,6 +6224,31 @@ class MainActivity : ComponentActivity() {
         val hdr = transfer == androidx.media3.common.C.COLOR_TRANSFER_ST2084 ||
             transfer == androidx.media3.common.C.COLOR_TRANSFER_HLG
         Log.i(TAG, "真实轨道：codecs=$codecs 色彩传输=$transfer 杜比=$isDv 杜比5=$dv5 HDR=$hdr")
+        /*
+         * HDR10 的格式纠错（父亲 2026-11-28 定：Emby 登记的格式不对，起播后按实际换解码器）。
+         *
+         * 只纠一次：切换要重起播，反复纠会来回切。网页流不纠 —— 那条没有 Emby 登记可比，
+         * 播放器报的色彩标记也不全（网页侧是 SDR 且常常不带标记）。
+         */
+        if (!com.xxxx.emby_vr.player.PlaybackFlags.webSource && !webPlayingNow && !hdr10Corrected) {
+            val declared = com.xxxx.emby_vr.player.PlaybackFlags.hdr10Source
+            if (hdr && !declared && !selfPipeActive) {
+                hdr10Corrected = true
+                com.xxxx.emby_vr.player.PlaybackFlags.forceHdr10SelfPipe = true
+                Log.w(TAG, "格式纠错：登记=普通色域 实际=HDR10 → 改走 HDR10 自管路重播")
+                hud("这条片实际是 HDR10，换成对应解码方式重播")
+                replayKeepingPosition()
+                return
+            }
+            if (!hdr && declared && selfPipeActive) {
+                hdr10Corrected = true
+                com.xxxx.emby_vr.player.PlaybackFlags.vetoHdr10SelfPipe = true
+                Log.w(TAG, "格式纠错：登记=HDR10 实际=普通色域 → 交回系统播放器重播")
+                hud("这条片实际不是 HDR10，换成对应解码方式重播")
+                replayKeepingPosition()
+                return
+            }
+        }
         if (dv5 && mpvBackend == null) {
             switchToKernelForFallback("真实轨道是杜比视界 Profile 5（系统解不出颜色）")
         }
@@ -7923,6 +7967,7 @@ class MainActivity : ComponentActivity() {
         danmakuView?.setTrack(null)
         // 位置缓存一起清掉：下一集重新采样，免得拿上一集的位置当起点
         clockSnapshot = null
+        hdr10Corrected = false
         logoUrl.value = null
         /*
          * 这里**不再**做两件事（父亲 2026-10-07）：
