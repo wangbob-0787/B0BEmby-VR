@@ -1468,7 +1468,7 @@ object VrTuning {
             }
         }
         raw["depth_gl_pipe"]?.toIntOrNull()?.let {
-            depthGlPipe = if (it != 0) 1 else 0
+            depthGlPipe = it.coerceIn(0, 2)   // 0=老路 1=仅建环境 2=画面与深度都留显卡
             applied += "零拷贝管线 $depthGlPipe"
         }
         raw["depth_gl_model"]?.trim()?.let {
