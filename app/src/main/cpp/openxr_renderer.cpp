@@ -10363,7 +10363,10 @@ void frameLoop(VrContext &c) {
             if (++frameTick % 60 == 0) {
                 /* 模型可能在播放开始后才由 Kotlin 交过来，这里每 60 帧再看一眼待加载标记；
                  * 拿到模型后改用"独立推理线程 + 共享上下文"，不再在本线程跑推理（实测本线程 69ms） */
-                if (depthGlPipeWarmupIfPending()) depthGlPipeStartShared();
+                if (depthGlPipeWarmupIfPending()) {
+                    /* 先把两块 SSBO 建好，推理线程一启动就能拿到（此前是反过来，结果线程等不到缓冲就退了） */
+                    if (depthGlPipeGlEnsure()) depthGlPipeStartShared();
+                }
             }
         }
 

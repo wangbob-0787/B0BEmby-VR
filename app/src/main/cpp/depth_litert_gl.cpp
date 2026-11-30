@@ -592,7 +592,7 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
 
   /* S2/S3：直接用渲染线程建好的两块 SSBO（共享上下文可见），不再自己新建 */
   GLuint inBo = 0, outBo = 0;
-  for (int i = 0; i < 25 && (inBo == 0 || outBo == 0); i++) {
+  for (int i = 0; i < 150 && (inBo == 0 || outBo == 0); i++) {
     depthGlPipeBuffers(&inBo, &outBo);
     if (inBo == 0 || outBo == 0) std::this_thread::sleep_for(std::chrono::milliseconds(200));
   }
