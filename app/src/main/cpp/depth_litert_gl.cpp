@@ -64,26 +64,37 @@ struct LiteRtRankedTensorTypeAbi {
   int32_t element_type;
   LiteRtLayoutAbi layout;
 };
+// 依据 litert/c/litert_environment_options.h(v2.4.0)：LiteRtEnvOption{tag, LiteRtAny}，
+// 24 字节；tag 6=EglDisplay、7=EglContext（kLiteRtEnvOptionTagEglDisplay/EglContext）。
+struct LiteRtAnyAbi {
+  union {
+    int64_t i64;
+    void* ptr;
+    double f64;
+  } value;
+  uint64_t padding;
+};
+struct LiteRtEnvOptionAbi {
+  int32_t tag;
+  int32_t padding;
+  LiteRtAnyAbi value;
+};
+static_assert(sizeof(LiteRtAnyAbi) == 16, "LiteRtAny ABI mismatch");
+static_assert(sizeof(LiteRtEnvOptionAbi) == 24, "LiteRtEnvOption ABI mismatch");
+
 static_assert(sizeof(LiteRtLayoutAbi) == 68, "LiteRtLayout ABI mismatch");
 static_assert(sizeof(LiteRtRankedTensorTypeAbi) == 72, "LiteRtRankedTensorType ABI mismatch");
 
 struct LiteRtApi {
   void* handle = nullptr;
 
-  LiteRtStatus (*createEnvironment)(int num_options, const void* options, LiteRtEnvironment* env) = nullptr;
+  LiteRtStatus (*createEnvironment)(int num_options, const LiteRtEnvOptionAbi* options,
+                                    LiteRtEnvironment* env) = nullptr;
   void (*destroyEnvironment)(LiteRtEnvironment env) = nullptr;
   LiteRtStatus (*supportsClGlInterop)(LiteRtEnvironment env, bool* supported) = nullptr;
   LiteRtStatus (*createOptions)(LiteRtOptions* options) = nullptr;
   void (*destroyOptions)(LiteRtOptions options) = nullptr;
   LiteRtStatus (*setHwAccelerators)(LiteRtOptions options, int accelerators) = nullptr;
-  LiteRtStatus (*createGpuOptions)(LiteRtGpuOptions* gpu) = nullptr;
-  void (*destroyGpuOptions)(LiteRtGpuOptions gpu) = nullptr;
-  LiteRtStatus (*setGpuBackend)(LiteRtGpuOptions gpu, int backend) = nullptr;
-  LiteRtStatus (*getOpaqueGpuData)(LiteRtGpuOptions gpu, const char** identifier, void** payload,
-                                   void (**deleter)(void*)) = nullptr;
-  LiteRtStatus (*createOpaqueOptions)(const char* identifier, void* payload, void (*destructor)(void*),
-                                      LiteRtOpaqueOptions* options) = nullptr;
-  LiteRtStatus (*addOpaqueOptions)(LiteRtOptions options, LiteRtOpaqueOptions opaque) = nullptr;
   LiteRtStatus (*createModelFromBuffer)(LiteRtEnvironment env, const void* addr, size_t size, LiteRtModel* model) = nullptr;
   void (*destroyModel)(LiteRtModel model) = nullptr;
   LiteRtStatus (*createCompiledModel)(LiteRtEnvironment env, LiteRtModel model, LiteRtOptions options,
@@ -134,12 +145,6 @@ bool loadApi(LiteRtApi& api) {
   ok &= bind(api.handle, api.createOptions, "LiteRtCreateOptions");
   ok &= bind(api.handle, api.destroyOptions, "LiteRtDestroyOptions");
   ok &= bind(api.handle, api.setHwAccelerators, "LiteRtSetOptionsHardwareAccelerators");
-  ok &= bind(api.handle, api.createGpuOptions, "LrtCreateGpuOptions");
-  ok &= bind(api.handle, api.destroyGpuOptions, "LrtDestroyGpuOptions");
-  ok &= bind(api.handle, api.setGpuBackend, "LrtSetGpuOptionsGpuBackend");
-  ok &= bind(api.handle, api.getOpaqueGpuData, "LrtGetOpaqueGpuOptionsData");
-  ok &= bind(api.handle, api.createOpaqueOptions, "LiteRtCreateOpaqueOptions");
-  ok &= bind(api.handle, api.addOpaqueOptions, "LiteRtAddOpaqueOptions");
   ok &= bind(api.handle, api.createModelFromBuffer, "LiteRtCreateModelFromBuffer");
   ok &= bind(api.handle, api.destroyModel, "LiteRtDestroyModel");
   ok &= bind(api.handle, api.createCompiledModel, "LiteRtCreateCompiledModel");
@@ -232,43 +237,28 @@ Java_com_xxxx_emby_1vr_vr_VrNative_nativeDepthGlSelfTest(JNIEnv* env, jobject /*
   double totalMs = 0.0;
 
   do {
-    if (api.createEnvironment(0, nullptr, &lrtEnv) != kLiteRtSuccess) {
-      snprintf(out, sizeof(out), "环境创建失败");
+    // 创建环境时把我们的 EGL 显示/上下文交给 LiteRT：GPU 加速库据此建立 OpenCL 与 OpenGL
+    // 的共享（ClGlInterop）。不传这两个，显卡缓冲就交不进模型。
+    LiteRtEnvOptionAbi envOpts[2] = {};
+    envOpts[0].tag = 6;  // kLiteRtEnvOptionTagEglDisplay
+    envOpts[0].value.value.ptr = reinterpret_cast<void*>(egl.display);
+    envOpts[1].tag = 7;  // kLiteRtEnvOptionTagEglContext
+    envOpts[1].value.value.ptr = reinterpret_cast<void*>(egl.context);
+    const int stEnv = api.createEnvironment(2, envOpts, &lrtEnv);
+    if (stEnv != kLiteRtSuccess) {
+      snprintf(out, sizeof(out), "环境创建失败（%d）", stEnv);
       break;
     }
     bool interop = false;
-    api.supportsClGlInterop(lrtEnv, &interop);
+    const int stInterop = api.supportsClGlInterop(lrtEnv, &interop);
+    LOGI("环境：create=%d interopQuery=%d interop=%d", stEnv, stInterop, interop ? 1 : 0);
 
     if (api.createOptions(&options) != kLiteRtSuccess) {
       snprintf(out, sizeof(out), "选项创建失败");
       break;
     }
     const int stHw = api.setHwAccelerators(options, kLiteRtHwAccelGpu);
-    // 指定 OpenCL 后端：只有它在 Adreno 上能与 OpenGL 共享缓冲；默认 Automatic 可能选到别家，
-    // 那时 GL 缓冲根本交不进去（4XVR 的库字符串里同样挂了 gpu_options）。
-    LiteRtGpuOptions gpuOpts = nullptr;
-    int stGpuCreate = -1, stGpuBackend = -1, stOpaqueCreate = -1, stOpaqueAdd = -1;
-    if (api.createGpuOptions != nullptr) {
-      stGpuCreate = api.createGpuOptions(&gpuOpts);
-      if (stGpuCreate == kLiteRtSuccess && gpuOpts != nullptr) {
-        stGpuBackend = api.setGpuBackend(gpuOpts, 1 /* OpenCL */);
-        const char* identifier = nullptr;
-        void* payload = nullptr;
-        void (*deleter)(void*) = nullptr;
-        const int stData = api.getOpaqueGpuData(gpuOpts, &identifier, &payload, &deleter);
-        if (stData == kLiteRtSuccess && identifier != nullptr) {
-          LiteRtOpaqueOptions opaque = nullptr;
-          stOpaqueCreate = api.createOpaqueOptions(identifier, payload, deleter, &opaque);
-          if (stOpaqueCreate == kLiteRtSuccess && opaque != nullptr) {
-            stOpaqueAdd = api.addOpaqueOptions(options, opaque);
-          }
-        }
-        LOGI("GPU 选项：create=%d backend=%d opaque=%d/%d", stGpuCreate, stGpuBackend, stOpaqueCreate, stOpaqueAdd);
-      }
-    } else {
-      LOGI("GPU 选项：库里没有 LrtCreateGpuOptions");
-    }
-    LOGI("环境：interop=%d hwAccel=%d", interop ? 1 : 0, stHw);
+    LOGI("硬件加速：GPU 请求=%d", stHw);
     if (api.createModelFromBuffer(lrtEnv, model.data(), model.size(), &lrtModel) != kLiteRtSuccess) {
       snprintf(out, sizeof(out), "模型加载失败");
       break;
