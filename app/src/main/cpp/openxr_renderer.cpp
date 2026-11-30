@@ -8192,7 +8192,9 @@ void applyRingDepth(VrContext &c) {
             if (!s.hasFrame || s.depthReady) continue;
             if (newest == nullptr || s.tsMs > newest->tsMs) newest = &s;
         }
-        if (newest != nullptr && newest->depth.tex != 0) {
+        if (newest != nullptr) {
+            /* 新管线不再经过 Kotlin 回传，环槽的深度纹理没人建 —— 这里按模型输出尺寸建一次 */
+            if (!ensureTarget(newest->depth, 512, 288, GL_RGBA8, true)) return;
             depthGlPipeDepthToTexture(newest->depth.tex, newest->depth.w, newest->depth.h, gDepthInvert.load());
             newest->depthReady = true;
             newest->depthMs = (long long) nowMs();
