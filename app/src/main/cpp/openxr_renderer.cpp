@@ -55,6 +55,7 @@ extern "C" void depthGlPipeProbeDepthTexture(unsigned int tex, int w, int h);
 extern "C" void depthGlPipeDumpTexture(unsigned int tex, int w, int h);
 extern "C" int depthGlPipeReadOutput(float* dst, int maxCount);
 extern "C" int depthGlPipeOutSeq();
+extern "C" void depthGlPipeNormDepth(unsigned int dstTex, unsigned int prevTex, float lo, float hi, float smooth, int invert, int first);
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -7630,6 +7631,7 @@ uniform %SAMPLER% uColor;              // 高分辨率画面（引导）
 uniform vec2 uUvScale;
 uniform vec2 uUvBias;
 uniform int uUpMode;                   // 0 = 双线性（对照） 1 = 引导（默认） 2 = 双边
+uniform int uSrcR;                     // 1 = 源是 R32F/R8（取 .r），0 = 源是 RGBA（取 .a）
 uniform float uSharp;                  // 分层锐化强度 0..1
 uniform float uEdgeSigma;              // 引导回归的正则项 σe
 uniform float uSigmaR;                 // 双边模式的色差 σr
@@ -7641,7 +7643,7 @@ void main() {
     vec2 dsize = vec2(textureSize(uDepth, 0));
     if (uUpMode == 0) {
         /* 双线性放大：只拿来对照"引导到底有没有用"，边缘会糊过真实轮廓 */
-        oColor = vec4(texture(uDepth, vUv).a);
+        oColor = vec4(uSrcR == 1 ? texture(uDepth, vUv).r : texture(uDepth, vUv).a);
         return;
     }
     vec3 hi = texture(uColor, vUv * uUvScale + uUvBias).rgb;
@@ -7664,20 +7666,22 @@ void main() {
                  * 于是深度边缘贴住真实轮廓而不是糊成一片。
                  */
                 float g = luma(s.rgb);
+                float sv = (uSrcR == 1) ? s.r : s.a;
                 sw += ws;
                 sg += ws * g;
-                sd += ws * s.a;
+                sd += ws * sv;
                 sgg += ws * g * g;
-                sgd += ws * g * s.a;
+                sgd += ws * g * sv;
             } else {
                 /* 双边：权重 = 空间高斯 × 与高分辨率像素的色差高斯，只信颜色相近的邻点 */
                 vec3 cd = hi - s.rgb;
                 float w = ws * exp(-dot(cd, cd) / (2.0 * uSigmaR * uSigmaR));
-                num += w * s.a;
+                num += w * ((uSrcR == 1) ? s.r : s.a);
                 den += w;
             }
-            dlo = min(dlo, s.a);
-            dhi = max(dhi, s.a);
+            float sv2 = (uSrcR == 1) ? s.r : s.a;
+            dlo = min(dlo, sv2);
+            dhi = max(dhi, sv2);
         }
     }
     float d;
@@ -7750,6 +7754,10 @@ void main() {
                     webCrop ? gWebUvY.load() : 0.f);
     }
     if (pipe.upModeLoc >= 0) glUniform1i(pipe.upModeLoc, gStereoUpMode.load());
+    {
+        GLint srcr = glGetUniformLocation(pipe.prog, "uSrcR");
+        if (srcr >= 0) glUniform1i(srcr, depthGlPipeMode() == 2 ? 1 : 0);
+    }
     if (pipe.sharpLoc >= 0) glUniform1f(pipe.sharpLoc, gStereoSharp.load());
     if (pipe.edgeSigmaLoc >= 0) glUniform1f(pipe.edgeSigmaLoc, gStereoEdgeSigma.load());
     if (pipe.sigmaRLoc >= 0) glUniform1f(pipe.sigmaRLoc, 0.12f);
@@ -8206,8 +8214,9 @@ void applyRingDepth(VrContext &c) {
             /* 固定按 512×288 重建，与老管道 uploadDepthToTarget 完全一致：
              * 早先改成"只在没有时建"，理由是避免和上采样抢尺寸 —— 那个判断是错的
              *（读回版每次都重建，画面完全正常）。 */
-            if (!ensureTarget(s2.depth, 512, 288, GL_RGBA8, true)) return;
-            depthGlPipeDepthToTexture(s2.depth.tex, s2.depth.w, s2.depth.h, gDepthInvert.load());
+            /* 照 4XVR：单通道 R32F + 计算程序直写，不绑帧缓冲（不存在同图既读又写） */
+            if (!ensureTarget(s2.depth, 512, 288, GL_R32F, false)) return;
+            depthGlPipeNormDepth(s2.depth.tex, 0, 0.05f, 0.10f, 1.0f, gDepthInvert.load(), 1);
             s2.depthReady = true;
             s2.depthMs = (long long) nowMs();
             c.ringLateMs.push_back((float) (s2.depthMs - s2.tsMs));
@@ -8227,12 +8236,8 @@ void applyRingDepth(VrContext &c) {
             if (newest == nullptr || s2.tsMs > newest->tsMs) newest = &s2;
         }
         if (newest != nullptr) {
-            if (!ensureTarget(newest->depth, 512, 288, GL_RGBA8, true)) return;
-            {
-                static int dumpTick = 0;
-                if (++dumpTick % 200 == 0) depthGlPipeDumpTexture(newest->depth.tex, newest->depth.w, newest->depth.h);
-            }
-            depthGlPipeDepthToTexture(newest->depth.tex, newest->depth.w, newest->depth.h, gDepthInvert.load());
+            if (!ensureTarget(newest->depth, 512, 288, GL_R32F, false)) return;
+            depthGlPipeNormDepth(newest->depth.tex, 0, 0.05f, 0.10f, 1.0f, gDepthInvert.load(), 1);
             newest->depthReady = true;
             newest->depthMs = (long long) nowMs();
         }

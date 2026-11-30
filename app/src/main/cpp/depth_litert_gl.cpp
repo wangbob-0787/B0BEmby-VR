@@ -1122,3 +1122,65 @@ extern "C" int depthGlPipeReadOutput(float* dst, int maxCount) {
   glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
   return got;
 }
+
+// ============================================================================
+// 照 4XVR 的写法：用计算程序把原始深度归一化后直接写进单通道 R32F 图像。
+// 4XVR 二进制里的原文（lib/arm64-v8a/libvr4p-oculus.so）：
+//   layout(local_size_x=16, local_size_y=16) in;
+//   layout(std430, binding=1) readonly buffer RawDepth { float depth[]; };
+//   layout(binding=0,r32f) readonly uniform highp image2D previousDepth;
+//   layout(binding=1,r32f) writeonly uniform highp image2D normalizedDepth;
+//   ... result = clamp((v - normal.x)/span, 0, 1);
+//       if (normal.z < 1.0) result = mix(imageLoad(previousDepth, ivec2(p)).r, result, normal.z);
+//       imageStore(normalizedDepth, ivec2(p), vec4(result,0,0,1));
+// 与"画四边形"相比，它不绑帧缓冲，因此不会出现同图既读又写的问题。
+// ============================================================================
+namespace {
+const char* kNormShader =
+    "#version 310 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "layout(local_size_x=16, local_size_y=16) in;\n"
+    "layout(std430, binding=1) readonly buffer RawDepth { float depth[]; };\n"
+    "layout(binding=0, r32f) readonly uniform highp image2D previousDepth;\n"
+    "layout(binding=1, r32f) writeonly uniform highp image2D normalizedDepth;\n"
+    "uniform vec4 uNormal;\n"   // x=下界 y=上界 z=平滑系数(1=不平滑) w=是否取反
+    "uniform int uFirst;\n"     // 1 = 第一帧（不读上一帧）
+    "void main(){\n"
+    "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
+    "  if (p.x >= 512 || p.y >= 288) return;\n"
+    "  float v = depth[p.y * 512 + p.x];\n"
+    "  float span = max(uNormal.y - uNormal.x, max(1e-6, abs(uNormal.x) * 1e-5));\n"
+    "  float r = clamp((v - uNormal.x) / span, 0.0, 1.0);\n"
+    "  if (uNormal.w > 0.5) r = 1.0 - r;\n"
+    "  if (uNormal.z < 1.0 && uFirst == 0) r = mix(imageLoad(previousDepth, p).r, r, uNormal.z);\n"
+    "  imageStore(normalizedDepth, p, vec4(r, 0.0, 0.0, 1.0));\n"
+    "}\n";
+GLuint gNormProg = 0;
+}  // namespace
+
+extern "C" bool depthGlPipeNormEnsure() {
+  if (gNormProg != 0) return true;
+  gNormProg = compileCompute(kNormShader);
+  if (gNormProg == 0) {
+    LOGE("归一化计算程序建不起来");
+    return false;
+  }
+  LOGI("归一化计算程序就绪（照 4XVR：R32F 单通道直写）");
+  return true;
+}
+
+/** 渲染线程：把原始深度归一化写进 dstTex（R32F）；prevTex 用于时间平滑，可传 0 */
+extern "C" void depthGlPipeNormDepth(GLuint dstTex, GLuint prevTex, float lo, float hi, float smooth,
+                                    int invert, int first) {
+  if (dstTex == 0 || !depthGlPipeNormEnsure()) return;
+  glUseProgram(gNormProg);
+  glBindImageTexture(0, prevTex != 0 ? prevTex : dstTex, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
+  glBindImageTexture(1, dstTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+  glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gPipeOutSsbo);
+  glUniform4f(glGetUniformLocation(gNormProg, "uNormal"), lo, hi, smooth, invert ? 1.f : 0.f);
+  glUniform1i(glGetUniformLocation(gNormProg, "uFirst"), first);
+  glDispatchCompute((kPipeInW + 15) / 16, (kPipeInH + 15) / 16, 1);
+  glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+  glUseProgram(0);
+}
