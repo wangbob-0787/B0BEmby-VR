@@ -697,6 +697,25 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
         }
         LOGI("S1b 输出探针：min=%.4f max=%.4f 均值=%.4f 非零 %d/%zu 首个=%.4f", mn, mx, acc / (float) probe.size(), nz,
              probe.size(), probe[0]);
+        /* 每第 3 次探针把整幅输出存成 PGM（512×288 灰度），用来区分
+         * "数据本身有条带" 与 "显示环节加了条带"。路径固定，取回后在电脑上看。 */
+        {
+          static int dumpSeq = 0;
+          if (++dumpSeq % 3 == 1) {
+            std::vector<unsigned char> gray((size_t) (kPipeInW * kPipeInH));
+            for (int i = 0; i < kPipeInW * kPipeInH; i++) {
+              float v = (outHost[(size_t) i] - 0.05f) / 0.05f;
+              v = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+              gray[(size_t) i] = (unsigned char) (v * 255.f + 0.5f);
+            }
+            if (FILE* f = fopen("/data/local/tmp/depth_out.pgm", "wb")) {
+              fprintf(f, "P5\n%d %d\n255\n", kPipeInW, kPipeInH);
+              fwrite(gray.data(), 1, gray.size(), f);
+              fclose(f);
+              LOGI("已存整幅模型输出 → /data/local/tmp/depth_out.pgm（第 %d 次）", dumpSeq);
+            }
+          }
+        }
         /* 输入缓冲同样看一眼：画面到底有没有写进模型输入 */
         {
           std::vector<float> in(4096, 0.f);
