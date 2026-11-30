@@ -7050,6 +7050,32 @@ void releaseTarget(RenderTarget &t) {
 /**
  * 建（或按新尺寸重建）一张离屏目标；失败返回 false，调用方据此关掉整条功能。
  */
+/**
+ * 只建纹理、不建离屏目标：给计算程序直写的图用。
+ * 单通道浮点(R32F)能不能当"渲染目标"取决于设备扩展，与"能不能被计算程序写"是两件事；
+ * 走 ensureTarget 会做帧缓冲完整性检查，那边一不支持整张图就建不出来（实测深度分辨率 0x0、配对 0）。
+ */
+bool ensureImageTexture(RenderTarget &t, int w, int h, GLint internalFormat) {
+    if (t.tex != 0 && t.w == w && t.h == h && t.fmt == internalFormat) return true;
+    releaseTarget(t);
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    if (tex == 0) return false;
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, w, h, 0, GL_RED, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    t.tex = tex;
+    t.w = w;
+    t.h = h;
+    t.fmt = internalFormat;
+    t.fbo = 0;
+    return true;
+}
+
 bool ensureTarget(RenderTarget &t, int w, int h, GLint internalFormat, bool linear) {
     if (t.tex != 0 && t.w == w && t.h == h && t.fmt == internalFormat) return true;
     if (t.fbo != 0) {
@@ -8215,7 +8241,7 @@ void applyRingDepth(VrContext &c) {
              * 早先改成"只在没有时建"，理由是避免和上采样抢尺寸 —— 那个判断是错的
              *（读回版每次都重建，画面完全正常）。 */
             /* 照 4XVR：单通道 R32F + 计算程序直写，不绑帧缓冲（不存在同图既读又写） */
-            if (!ensureTarget(s2.depth, 512, 288, GL_R32F, false)) return;
+            if (!ensureImageTexture(s2.depth, 512, 288, GL_R32F)) return;
             depthGlPipeNormDepth(s2.depth.tex, 0, 0.05f, 0.10f, 1.0f, gDepthInvert.load(), 1);
             s2.depthReady = true;
             s2.depthMs = (long long) nowMs();
@@ -8236,7 +8262,7 @@ void applyRingDepth(VrContext &c) {
             if (newest == nullptr || s2.tsMs > newest->tsMs) newest = &s2;
         }
         if (newest != nullptr) {
-            if (!ensureTarget(newest->depth, 512, 288, GL_R32F, false)) return;
+            if (!ensureImageTexture(newest->depth, 512, 288, GL_R32F)) return;
             depthGlPipeNormDepth(newest->depth.tex, 0, 0.05f, 0.10f, 1.0f, gDepthInvert.load(), 1);
             newest->depthReady = true;
             newest->depthMs = (long long) nowMs();
