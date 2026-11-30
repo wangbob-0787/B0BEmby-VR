@@ -967,6 +967,9 @@ extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH, int
   glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanHi"), gPipeSpanHi.load());
   glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gPipeOutSsbo);
   glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gPipeInSsbo);
+  /* 先清空：绘制若因任何状态只覆盖一部分，未覆盖处就不会残留旧内容叠在上面 */
+  glClearColor(0.f, 0.f, 0.f, 0.f);
+  glClear(GL_COLOR_BUFFER_BIT);
   glBindVertexArray(gPipeDepthVao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   glBindVertexArray(0);
