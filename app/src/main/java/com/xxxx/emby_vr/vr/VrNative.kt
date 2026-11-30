@@ -26,6 +26,12 @@ object VrNative {
 
     private external fun nativeProbe(): String
 
+    /**
+     * 显卡缓冲零拷贝推理自检（POC）：把 .tflite 交给原生侧，用 GL SSBO 当输入/输出，
+     * 跑次计时并返回描述。返回前不会碰渲染线程；失败只打日志，不影响播放。
+     */
+    external fun nativeDepthGlSelfTest(modelBytes: ByteArray, iterations: Int): String
+
     private external fun nativeStartVr(activity: android.app.Activity): Boolean
 
     private external fun nativeStopVr()

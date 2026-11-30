@@ -322,6 +322,18 @@ object DepthEngine {
                 Log.i(TAG, "深度模型就绪：${asset.substringAfterLast('/')} 输入 ${inW}x${inH}，" +
                     "输出 ${outW}x${outH}，$backendName")
                 VrNative.setDepthInputSize(inW, inH)
+                if (VrTuning.depthGlTest == 1) {
+                    Log.i(TAG, "显卡缓冲自检：开始（模型 ${asset.substringAfterLast('/')}）")
+                    Thread({
+                        val text = try {
+                            val bytes = context.assets.open(asset).use { it.readBytes() }
+                            VrNative.nativeDepthGlSelfTest(bytes, 20)
+                        } catch (t: Throwable) {
+                            "自检异常：${t.message}"
+                        }
+                        Log.i(TAG, "显卡缓冲自检：$text")
+                    }, "b0b-depth-gl-selftest").start()
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "深度模型加载失败：${t.message}")
                 ready = false

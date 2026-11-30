@@ -627,6 +627,9 @@ object VrTuning {
      */
     var depthBits: Int = 8
 
+    /** 显卡缓冲零拷贝推理自检开关（depth_gl_test）：1 = 模型初始化后跑一次并打日志 */
+    var depthGlTest: Int = 0
+
     /** 补洞搜索半径（画面像素，2~96，默认 24）：洞宽≈视差量，太小跨不过洞、太大会啃到前景 */
     const val KEY_STEREO_FILL_PX = 68
 
@@ -1455,6 +1458,10 @@ object VrTuning {
                 it >= 2 -> "2（采样 1/4）"
                 else -> "关（原样）"
             }
+        }
+        raw["depth_gl_test"]?.toIntOrNull()?.let {
+            depthGlTest = if (it != 0) 1 else 0
+            applied += "显卡缓冲自检 $depthGlTest"
         }
         raw["depth_bits"]?.toIntOrNull()?.let {
             depthBits = if (it >= 32) 32 else if (it >= 16) 16 else 8

@@ -15,6 +15,7 @@ find_package(OpenXR REQUIRED CONFIG)
 add_library(b0bvr SHARED
         native_bridge.cpp
         openxr_renderer.cpp
+        depth_litert_gl.cpp
 )
 
 target_link_libraries(b0bvr
@@ -23,6 +24,7 @@ target_link_libraries(b0bvr
         GLESv3
         android
         log
+        dl
 )
 
 # 自带音频解码器：独立 target，不并进 b0bvr。
