@@ -331,7 +331,7 @@ object DepthEngine {
                 if (VrTuning.depthGlPipe > 0 && VrNative.loaded) {
                     VrNative.nativeSetDepthGlPipe(VrTuning.depthGlPipe)
                 }
-                if (VrTuning.depthGlPipe == 1 && VrNative.loaded) {
+                if (VrTuning.depthGlPipe >= 1 && VrNative.loaded) {
                     try {
                         val bytes = context.assets.open(asset).use { it.readBytes() }
                         VrNative.nativeDepthGlWarmup(bytes)
