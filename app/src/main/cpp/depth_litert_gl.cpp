@@ -633,6 +633,8 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
       sum = 0.0;
       /* 探针：把输出 SSBO 的前 4096 个 float 读回来，确认模型真的写进了这块缓冲 */
       {
+        /* 先等这一轮算完：跨上下文写 GL 缓冲，不等就读会读到旧值（全零） */
+        glFinish();
         std::vector<float> probe(4096, 0.f);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, outBo);
         glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr) (probe.size() * sizeof(float)), probe.data());
