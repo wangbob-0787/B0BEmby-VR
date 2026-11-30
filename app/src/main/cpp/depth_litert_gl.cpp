@@ -106,9 +106,12 @@ struct LiteRtApi {
   LiteRtStatus (*getSignatureInputTensor)(LiteRtSignature signature, LiteRtParamIndex index, LiteRtTensor* tensor) = nullptr;
   LiteRtStatus (*getSignatureOutputTensor)(LiteRtSignature signature, LiteRtParamIndex index, LiteRtTensor* tensor) = nullptr;
   LiteRtStatus (*getRankedTensorType)(LiteRtTensor tensor, LiteRtRankedTensorTypeAbi* type) = nullptr;
-  LiteRtStatus (*getInputBufferRequirements)(LiteRtEnvironment env, LiteRtCompiledModel compiled, LiteRtParamIndex index,
+  // 依据 litert_compiled_model.h(v2.4.0)：参数为 (compiled, signature_index, tensor_index, reqs)，无 env
+  LiteRtStatus (*getInputBufferRequirements)(LiteRtCompiledModel compiled, LiteRtParamIndex signature_index,
+                                             LiteRtParamIndex tensor_index,
                                              LiteRtTensorBufferRequirements* reqs) = nullptr;
-  LiteRtStatus (*getOutputBufferRequirements)(LiteRtEnvironment env, LiteRtCompiledModel compiled, LiteRtParamIndex index,
+  LiteRtStatus (*getOutputBufferRequirements)(LiteRtCompiledModel compiled, LiteRtParamIndex signature_index,
+                                              LiteRtParamIndex tensor_index,
                                               LiteRtTensorBufferRequirements* reqs) = nullptr;
   LiteRtStatus (*getRequirementsBufferSize)(LiteRtTensorBufferRequirements reqs, size_t* size) = nullptr;
   void (*destroyRequirements)(LiteRtTensorBufferRequirements reqs) = nullptr;
@@ -293,8 +296,8 @@ Java_com_xxxx_emby_1vr_vr_VrNative_nativeDepthGlSelfTest(JNIEnv* env, jobject /*
       snprintf(out, sizeof(out), "取输出张量类型失败");
       break;
     }
-    const int stInReq = api.getInputBufferRequirements(lrtEnv, compiled, 0, &inReqs);
-    const int stOutReq = api.getOutputBufferRequirements(lrtEnv, compiled, 0, &outReqs);
+    const int stInReq = api.getInputBufferRequirements(compiled, 0, 0, &inReqs);
+    const int stOutReq = api.getOutputBufferRequirements(compiled, 0, 0, &outReqs);
     bool fully = false;
     api.isNonCpuFullyAccelerated(compiled, &fully);
     LOGI("编译结果：inReq=%d outReq=%d 全速加速=%d", stInReq, stOutReq, fully ? 1 : 0);
