@@ -8202,7 +8202,10 @@ void applyRingDepth(VrContext &c) {
         const long long want = gPipeGrabSeq.load();
         for (RingSlot &s2 : c.ringSlots) {
             if (!s2.hasFrame || s2.seq != want) continue;
-            if (s2.depth.tex == 0 && !ensureTarget(s2.depth, 512, 288, GL_RGBA8, true)) return;
+            /* 固定按 512×288 重建，与老管道 uploadDepthToTarget 完全一致：
+             * 早先改成"只在没有时建"，理由是避免和上采样抢尺寸 —— 那个判断是错的
+             *（读回版每次都重建，画面完全正常）。 */
+            if (!ensureTarget(s2.depth, 512, 288, GL_RGBA8, true)) return;
             depthGlPipeDepthToTexture(s2.depth.tex, s2.depth.w, s2.depth.h, gDepthInvert.load());
             s2.depthReady = true;
             s2.depthMs = (long long) nowMs();
@@ -8223,7 +8226,7 @@ void applyRingDepth(VrContext &c) {
             if (newest == nullptr || s2.tsMs > newest->tsMs) newest = &s2;
         }
         if (newest != nullptr) {
-            if (newest->depth.tex == 0 && !ensureTarget(newest->depth, 512, 288, GL_RGBA8, true)) return;
+            if (!ensureTarget(newest->depth, 512, 288, GL_RGBA8, true)) return;
             depthGlPipeDepthToTexture(newest->depth.tex, newest->depth.w, newest->depth.h, gDepthInvert.load());
             newest->depthReady = true;
             newest->depthMs = (long long) nowMs();
