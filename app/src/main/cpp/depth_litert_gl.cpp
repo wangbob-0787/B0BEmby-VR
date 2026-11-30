@@ -928,6 +928,7 @@ extern "C" void depthGlPipeProbeDepthTexture(unsigned int tex, int w, int h) {
   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
   unsigned char px[4] = {0, 0, 0, 0};
+  glFinish();   // 等 compute 真正写完，否则读到旧值（全 0）
   glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint) prev);
   LOGI("S3 纹理探针：中心像素 rgba=%d,%d,%d,%d（目标 %dx%d）", px[0], px[1], px[2], px[3], w, h);
