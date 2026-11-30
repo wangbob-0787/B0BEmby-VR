@@ -48,8 +48,9 @@ extern "C" void depthGlPipeTick();
 extern "C" void depthGlPipeStartShared();
 extern "C" bool depthGlPipeGlEnsure();
 extern "C" void depthGlPipeScaleFrame(unsigned int srcTex);
-extern "C" void depthGlPipeDepthToTexture(unsigned int dstTex, int dstW, int dstH);
+extern "C" void depthGlPipeDepthToTexture(unsigned int dstTex, int dstW, int dstH, int invert);
 extern "C" int depthGlPipeMode();
+extern "C" void depthGlPipeNotifyFrame();
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -7294,6 +7295,7 @@ void main() {
     if (depthGlPipeMode() == 2 && depthGlPipeGlEnsure()) {
         /* S2：不再读回内存，直接把这帧（已在 depthGrabTex 里，正好是模型输入尺寸）写进输入 SSBO */
         depthGlPipeScaleFrame(c.depthGrabTex);
+        depthGlPipeNotifyFrame();   /* S4：告诉推理线程"这一帧可以算了" */
     } else {
         glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
         glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, (void *) 0);
@@ -7873,7 +7875,7 @@ void uploadDepthIfFresh(VrContext &c) {
     if (seq >= 0) return;    // 环里的结果，环那条路自己收
     if (depthGlPipeMode() == 2 && c.depth.tex != 0) {
         /* S3：深度结果不回内存，直接从模型输出 SSBO 写成深度纹理 */
-        depthGlPipeDepthToTexture(c.depth.tex, c.depth.w, c.depth.h);
+        depthGlPipeDepthToTexture(c.depth.tex, c.depth.w, c.depth.h, gDepthInvert.load());
         c.depthUpDirty = true;
     } else if (uploadDepthToTarget(c.depth, buf, w, h, c.depthGrabPixels)) {
         c.depthUpDirty = true;

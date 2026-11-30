@@ -529,6 +529,7 @@ namespace {
 
 std::atomic<bool> gSharedStartRequested{false};
 std::atomic<bool> gSharedReady{false};
+std::atomic<int> gFramePending{0};   // 渲染线程置，推理线程消费：有新画面才算一次
 std::atomic<int> gSharedFrames{0};
 
 void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
@@ -613,6 +614,11 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
   LiteRtTensorBuffer outs[1] = {outBuf};
   double sum = 0.0;
   for (;;) {
+    /* S4：等"有新画面"再算 —— 与画面同频比盲跑更省显存，也更贴近实际需要 */
+    if (gFramePending.exchange(0) == 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      continue;
+    }
     const auto t0 = std::chrono::steady_clock::now();
     const int st = api.run(compiled, 0, 1, ins, 1, outs);
     const auto t1 = std::chrono::steady_clock::now();
@@ -620,10 +626,9 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
     sum += ms;
     const int n = gSharedFrames.fetch_add(1) + 1;
     if (n % 20 == 0) {
-      LOGI("S1b 计时：第 %d 次 本次 %.1f ms 最近均值 %.1f ms（返回 %d）", n, ms, sum / (n % 20 == 0 ? 20 : 1), st);
+      LOGI("S1b 计时：第 %d 次 本次 %.1f ms 最近 20 次均值 %.1f ms（返回 %d）", n, ms, sum / 20.0, st);
       sum = 0.0;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
 }
 
@@ -690,7 +695,8 @@ const char* kScaleShader =
     "void main(){\n"
     "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
     "  if (p.x >= 512 || p.y >= 288) return;\n"
-    "  vec2 uv = (vec2(p) + vec2(0.5)) / vec2(512.0, 288.0);\n"
+    // 抓帧纹理第 0 行是画面底部（GL 惯例），模型要顶行在前，这里翻一次
+    "  vec2 uv = vec2((float(p.x) + 0.5) / 512.0, 1.0 - (float(p.y) + 0.5) / 288.0);\n"
     "  vec3 c = textureLod(uSrc, uv, 0.0).rgb;\n"
     "  int i = (p.y * 512 + p.x) * 3;\n"
     "  v[i] = c.r; v[i+1] = c.g; v[i+2] = c.b;\n"
@@ -702,13 +708,16 @@ const char* kDepthShader =
     "layout(std430, binding=0) readonly buffer Src { float d[]; };\n"
     "layout(rgba8, binding=1) writeonly uniform highp image2D uDst;\n"
     "uniform ivec2 uDstSize;\n"
+    "uniform int uInvert;\n"
     "void main(){\n"
     "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
     "  if (p.x >= uDstSize.x || p.y >= uDstSize.y) return;\n"
     "  vec2 uv = (vec2(p) + vec2(0.5)) / vec2(uDstSize);\n"
     "  int sx = int(uv.x * 512.0);\n"
-    "  int sy = int(uv.y * 288.0);\n"
+    // 与 uploadDepthFloatToTarget 一致：翻行（2026-11-26 定案）+ 按 depth_invert 取反
+    "  int sy = int((1.0 - uv.y) * 288.0);\n"
     "  float dep = clamp(d[sy * 512 + sx], 0.0, 1.0);\n"
+    "  if (uInvert != 0) dep = 1.0 - dep;\n"
     "  imageStore(uDst, p, vec4(0.5, 0.5, 0.5, dep));\n"
     "}\n";
 
@@ -779,18 +788,21 @@ extern "C" void depthGlPipeScaleFrame(GLuint srcTex) {
 }
 
 /** 渲染线程：把模型输出 SSBO 写成深度纹理（RGBA8，A 通道存深度） */
-extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH) {
+extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH, int invert) {
   if (!gPipeGlReady || dstTex == 0 || dstW <= 0 || dstH <= 0) return;
   glUseProgram(gPipeDepthProg);
   glBindImageTexture(1, dstTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
   glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gPipeOutSsbo);
   glUniform2i(glGetUniformLocation(gPipeDepthProg, "uDstSize"), dstW, dstH);
+  glUniform1i(glGetUniformLocation(gPipeDepthProg, "uInvert"), invert);
   glDispatchCompute((dstW + 15) / 16, (dstH + 15) / 16, 1);
   glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
   glUseProgram(0);
 }
 
 /** 供推理线程取两块 SSBO 的 id（跨上下文共享对象） */
+extern "C" void depthGlPipeNotifyFrame() { gFramePending.store(1); }
+
 extern "C" void depthGlPipeBuffers(unsigned int* inBo, unsigned int* outBo) {
   if (inBo) *inBo = gPipeInSsbo;
   if (outBo) *outBo = gPipeOutSsbo;
