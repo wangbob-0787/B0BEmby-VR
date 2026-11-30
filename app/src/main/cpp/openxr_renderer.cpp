@@ -8215,6 +8215,19 @@ void applyRingDepth(VrContext &c) {
             }
             break;
         }
+        /* 兜底（照老管道）：深度迟到、原帧已被顶掉时，补给"最新还没有深度"的那一帧，
+         * 宁可深度旧一点，也不要让画面退回平面 —— 否则运动镜头就是重影。 */
+        RingSlot *newest = nullptr;
+        for (RingSlot &s2 : c.ringSlots) {
+            if (!s2.hasFrame || s2.depthReady) continue;
+            if (newest == nullptr || s2.tsMs > newest->tsMs) newest = &s2;
+        }
+        if (newest != nullptr) {
+            if (newest->depth.tex == 0 && !ensureTarget(newest->depth, 512, 288, GL_RGBA8, true)) return;
+            depthGlPipeDepthToTexture(newest->depth.tex, newest->depth.w, newest->depth.h, gDepthInvert.load());
+            newest->depthReady = true;
+            newest->depthMs = (long long) nowMs();
+        }
         return;
     }
     {
