@@ -792,15 +792,15 @@ const char* kDepthShader =
     "#version 310 es\n"
     "layout(local_size_x=16, local_size_y=16) in;\n"
     "layout(std430, binding=0) readonly buffer Src { float d[]; };\n"
-    "layout(rgba8, binding=1) writeonly uniform highp image2D uDst;\n"
-    "uniform ivec2 uDstSize;\n"
+    "layout(rgba8, binding=1) uniform highp image2D uDst;\n"
     "uniform int uInvert;\n"
     "uniform float uSpanLo;\n"
     "uniform float uSpanHi;\n"
     "void main(){\n"
+    "  ivec2 sz = imageSize(uDst);\n"   // 目标尺寸问纹理本身，不依赖 uniform 传参
     "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
-    "  if (p.x >= uDstSize.x || p.y >= uDstSize.y) return;\n"
-    "  vec2 uv = (vec2(p) + vec2(0.5)) / vec2(uDstSize);\n"
+    "  if (p.x >= sz.x || p.y >= sz.y) return;\n"
+    "  vec2 uv = (vec2(p) + vec2(0.5)) / vec2(sz);\n"
     "  int sx = int(uv.x * 512.0);\n"
     // 与 uploadDepthFloatToTarget 一致：翻行（2026-11-26 定案）+ 按 depth_invert 取反
     "  int sy = int((1.0 - uv.y) * 288.0);\n"
@@ -882,7 +882,6 @@ extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH, int
   glUseProgram(gPipeDepthProg);
   glBindImageTexture(1, dstTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
   glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gPipeOutSsbo);
-  glUniform2i(glGetUniformLocation(gPipeDepthProg, "uDstSize"), dstW, dstH);
   glUniform1i(glGetUniformLocation(gPipeDepthProg, "uInvert"), invert);
   glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanLo"), gPipeSpanLo.load());
   glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanHi"), gPipeSpanHi.load());
