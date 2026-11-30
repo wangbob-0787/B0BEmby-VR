@@ -45,6 +45,8 @@ using LiteRtParamIndex = size_t;
 using LiteRtGLenum = unsigned int;
 using LiteRtGLuint = unsigned int;
 using LiteRtGlBufferDeallocator = void (*)(void*);
+using LiteRtGpuOptions = void*;
+using LiteRtOpaqueOptions = void*;
 
 constexpr int kLiteRtSuccess = 0;
 constexpr int kLiteRtHwAccelGpu = 1 << 1;
@@ -74,6 +76,14 @@ struct LiteRtApi {
   LiteRtStatus (*createOptions)(LiteRtOptions* options) = nullptr;
   void (*destroyOptions)(LiteRtOptions options) = nullptr;
   LiteRtStatus (*setHwAccelerators)(LiteRtOptions options, int accelerators) = nullptr;
+  LiteRtStatus (*createGpuOptions)(LiteRtGpuOptions* gpu) = nullptr;
+  void (*destroyGpuOptions)(LiteRtGpuOptions gpu) = nullptr;
+  LiteRtStatus (*setGpuBackend)(LiteRtGpuOptions gpu, int backend) = nullptr;
+  LiteRtStatus (*getOpaqueGpuData)(LiteRtGpuOptions gpu, const char** identifier, void** payload,
+                                   void (**deleter)(void*)) = nullptr;
+  LiteRtStatus (*createOpaqueOptions)(const char* identifier, void* payload, void (*destructor)(void*),
+                                      LiteRtOpaqueOptions* options) = nullptr;
+  LiteRtStatus (*addOpaqueOptions)(LiteRtOptions options, LiteRtOpaqueOptions opaque) = nullptr;
   LiteRtStatus (*createModelFromBuffer)(LiteRtEnvironment env, const void* addr, size_t size, LiteRtModel* model) = nullptr;
   void (*destroyModel)(LiteRtModel model) = nullptr;
   LiteRtStatus (*createCompiledModel)(LiteRtEnvironment env, LiteRtModel model, LiteRtOptions options,
@@ -124,6 +134,12 @@ bool loadApi(LiteRtApi& api) {
   ok &= bind(api.handle, api.createOptions, "LiteRtCreateOptions");
   ok &= bind(api.handle, api.destroyOptions, "LiteRtDestroyOptions");
   ok &= bind(api.handle, api.setHwAccelerators, "LiteRtSetOptionsHardwareAccelerators");
+  ok &= bind(api.handle, api.createGpuOptions, "LrtCreateGpuOptions");
+  ok &= bind(api.handle, api.destroyGpuOptions, "LrtDestroyGpuOptions");
+  ok &= bind(api.handle, api.setGpuBackend, "LrtSetGpuOptionsGpuBackend");
+  ok &= bind(api.handle, api.getOpaqueGpuData, "LrtGetOpaqueGpuOptionsData");
+  ok &= bind(api.handle, api.createOpaqueOptions, "LiteRtCreateOpaqueOptions");
+  ok &= bind(api.handle, api.addOpaqueOptions, "LiteRtAddOpaqueOptions");
   ok &= bind(api.handle, api.createModelFromBuffer, "LiteRtCreateModelFromBuffer");
   ok &= bind(api.handle, api.destroyModel, "LiteRtDestroyModel");
   ok &= bind(api.handle, api.createCompiledModel, "LiteRtCreateCompiledModel");
@@ -227,7 +243,32 @@ Java_com_xxxx_emby_1vr_vr_VrNative_nativeDepthGlSelfTest(JNIEnv* env, jobject /*
       snprintf(out, sizeof(out), "选项创建失败");
       break;
     }
-    api.setHwAccelerators(options, kLiteRtHwAccelGpu);
+    const int stHw = api.setHwAccelerators(options, kLiteRtHwAccelGpu);
+    // 指定 OpenCL 后端：只有它在 Adreno 上能与 OpenGL 共享缓冲；默认 Automatic 可能选到别家，
+    // 那时 GL 缓冲根本交不进去（4XVR 的库字符串里同样挂了 gpu_options）。
+    LiteRtGpuOptions gpuOpts = nullptr;
+    int stGpuCreate = -1, stGpuBackend = -1, stOpaqueCreate = -1, stOpaqueAdd = -1;
+    if (api.createGpuOptions != nullptr) {
+      stGpuCreate = api.createGpuOptions(&gpuOpts);
+      if (stGpuCreate == kLiteRtSuccess && gpuOpts != nullptr) {
+        stGpuBackend = api.setGpuBackend(gpuOpts, 1 /* OpenCL */);
+        const char* identifier = nullptr;
+        void* payload = nullptr;
+        void (*deleter)(void*) = nullptr;
+        const int stData = api.getOpaqueGpuData(gpuOpts, &identifier, &payload, &deleter);
+        if (stData == kLiteRtSuccess && identifier != nullptr) {
+          LiteRtOpaqueOptions opaque = nullptr;
+          stOpaqueCreate = api.createOpaqueOptions(identifier, payload, deleter, &opaque);
+          if (stOpaqueCreate == kLiteRtSuccess && opaque != nullptr) {
+            stOpaqueAdd = api.addOpaqueOptions(options, opaque);
+          }
+        }
+        LOGI("GPU 选项：create=%d backend=%d opaque=%d/%d", stGpuCreate, stGpuBackend, stOpaqueCreate, stOpaqueAdd);
+      }
+    } else {
+      LOGI("GPU 选项：库里没有 LrtCreateGpuOptions");
+    }
+    LOGI("环境：interop=%d hwAccel=%d", interop ? 1 : 0, stHw);
     if (api.createModelFromBuffer(lrtEnv, model.data(), model.size(), &lrtModel) != kLiteRtSuccess) {
       snprintf(out, sizeof(out), "模型加载失败");
       break;
@@ -262,14 +303,19 @@ Java_com_xxxx_emby_1vr_vr_VrNative_nativeDepthGlSelfTest(JNIEnv* env, jobject /*
       snprintf(out, sizeof(out), "取输出张量类型失败");
       break;
     }
-    if (api.getInputBufferRequirements(lrtEnv, compiled, 0, &inReqs) != kLiteRtSuccess ||
-        api.getOutputBufferRequirements(lrtEnv, compiled, 0, &outReqs) != kLiteRtSuccess) {
-      snprintf(out, sizeof(out), "取缓冲需求失败");
+    const int stInReq = api.getInputBufferRequirements(lrtEnv, compiled, 0, &inReqs);
+    const int stOutReq = api.getOutputBufferRequirements(lrtEnv, compiled, 0, &outReqs);
+    bool fully = false;
+    api.isNonCpuFullyAccelerated(compiled, &fully);
+    LOGI("编译结果：inReq=%d outReq=%d 全速加速=%d", stInReq, stOutReq, fully ? 1 : 0);
+    if (stInReq != kLiteRtSuccess || inReqs == nullptr) {
+      snprintf(out, sizeof(out), "取输入缓冲需求失败（%d，全速加速=%d interop=%d）", stInReq, fully ? 1 : 0,
+               interop ? 1 : 0);
       break;
     }
     size_t inBytes = 0, outBytes = 0;
     api.getRequirementsBufferSize(inReqs, &inBytes);
-    api.getRequirementsBufferSize(outReqs, &outBytes);
+    if (outReqs != nullptr) api.getRequirementsBufferSize(outReqs, &outBytes);
     if (inBytes == 0) inBytes = 512 * 288 * 4;
     if (outBytes == 0) outBytes = 512 * 288 * 4;
 
