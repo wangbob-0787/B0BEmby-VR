@@ -74,7 +74,7 @@
             android:name=".DepthSelfTestActivity"
             android:exported="true"
             android:process=":depthtest"
-            android:theme="@android:style/Theme.NoDisplay" />
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <activity
             android:name=".MainActivity"
