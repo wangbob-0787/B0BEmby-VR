@@ -323,17 +323,24 @@ object DepthEngine {
                     "输出 ${outW}x${outH}，$backendName")
                 VrNative.setDepthInputSize(inW, inH)
                 if (VrTuning.depthGlTest == 1) {
-                    val testAsset = if (VrTuning.depthGlModel.isNotEmpty())
-                        "models/" + VrTuning.depthGlModel else asset
-                    Log.i(TAG, "显卡缓冲自检：开始（模型 ${testAsset.substringAfterLast('/')}）")
+                    // 一次装包把要对比的模型都跑一遍：4XVR 的三份 fp16（512 普通 / 512 gl / 256）都在 assets/models 下
+                    val testAssets = if (VrTuning.depthGlModel.isNotEmpty())
+                        listOf("models/" + VrTuning.depthGlModel)
+                    else listOf(
+                        "models/zipdepth_512x288_fp16.tflite",
+                        "models/zipdepth_512x288_gl_fp16.tflite",
+                        "models/zipdepth_256x256_fp16.tflite",
+                    )
                     Thread({
-                        val text = try {
-                            val bytes = context.assets.open(testAsset).use { it.readBytes() }
-                            VrNative.nativeDepthGlSelfTest(bytes, 20)
-                        } catch (t: Throwable) {
-                            "自检异常：${t.message}"
+                        for (testAsset in testAssets) {
+                            val text = try {
+                                val bytes = context.assets.open(testAsset).use { it.readBytes() }
+                                VrNative.nativeDepthGlSelfTest(bytes, 20)
+                            } catch (t: Throwable) {
+                                "自检异常：${t.message}"
+                            }
+                            Log.i(TAG, "显卡缓冲自检[${{testAsset.substringAfterLast('/')}}]：$text")
                         }
-                        Log.i(TAG, "显卡缓冲自检：$text")
                     }, "b0b-depth-gl-selftest").start()
                 }
             } catch (t: Throwable) {
