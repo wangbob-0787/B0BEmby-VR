@@ -52,6 +52,7 @@ extern "C" void depthGlPipeDepthToTexture(unsigned int dstTex, int dstW, int dst
 extern "C" int depthGlPipeMode();
 extern "C" void depthGlPipeNotifyFrame();
 extern "C" void depthGlPipeProbeDepthTexture(unsigned int tex, int w, int h);
+extern "C" int depthGlPipeReadOutput(float* dst, int maxCount);
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -3953,6 +3954,8 @@ std::atomic<int> gSwapWaitTimeout{0};
 std::atomic<int> gSwapWaitError{0};
 std::atomic<int> gEyeWaitTimeout{0};    // 眼缓冲（投影层）单独计数
 std::atomic<int> gLastLayerCount{0};
+/* 最近一次交给模型的那一帧的序号（新管线用来把深度贴回同一槽） */
+std::atomic<long long> gPipeGrabSeq{-1};
 /* 深度管线开关：0=老路（读回内存） 1=仅建环境 2=画面与深度都留在显卡（S2/S3） */
 /* 深度管线开关由 depth_litert_gl.cpp 持有（JNI 设置），这里只读 */
 
@@ -7296,6 +7299,7 @@ void main() {
     if (depthGlPipeMode() == 2 && depthGlPipeGlEnsure()) {
         /* S2：不再读回内存，直接把这帧（已在 depthGrabTex 里，正好是模型输入尺寸）写进输入 SSBO */
         depthGlPipeScaleFrame(c.depthGrabTex);
+        gPipeGrabSeq.store(seq);    /* 记下这是哪一帧，深度回来时要贴回同一槽 */
         depthGlPipeNotifyFrame();   /* S4：告诉推理线程"这一帧可以算了" */
     } else {
         glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
@@ -8186,35 +8190,36 @@ void pushRingFrame(VrContext &c, GLuint oesSrc) {
 /** 收下环里的深度结果（按帧序号落槽），并记下这一帧的迟到量 */
 void applyRingDepth(VrContext &c) {
     if (depthGlPipeMode() == 2) {
-        /* 新管线（S2/S3）：深度在显卡上算完、存在输出 SSBO。
-         * 取"最新推入的那一槽"每帧刷新 —— 早先按"还没有深度"挑槽，槽全刷过一遍后就再也不写了。 */
-        RingSlot *newest = nullptr;
-        for (RingSlot &s : c.ringSlots) {
-            if (!s.hasFrame) continue;
-            if (newest == nullptr || s.tsMs > newest->tsMs) newest = &s;
+        /* 新管线：模型输出在显存里，先读回 CPU，再复用老管道那套打包上传
+         * （RGB=这一帧的低分画面、A=深度、翻行、glTexSubImage2D）。
+         * 这样格式与上采样的读取方式天然配套，先保证画面正确。 */
+        static std::vector<float> raw(512 * 288);
+        static std::vector<unsigned char> depth8(512 * 288);
+        /* 归一化区间：先用实测固定值（模型输出只落在 0.05~0.10），自适应以后再上 */
+        constexpr float SPAN_LO = 0.05f;
+        constexpr float SPAN_HI = 0.10f;
+        const int got = depthGlPipeReadOutput(raw.data(), (int) raw.size());
+        if (got <= 0) return;
+        for (int k = 0; k < got; k++) {
+            float v = (raw[(size_t) k] - SPAN_LO) / (SPAN_HI - SPAN_LO);
+            v = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+            depth8[(size_t) k] = (unsigned char) (v * 255.f + 0.5f);
         }
-        if (newest != nullptr) {
-            /* 新管线不再经过 Kotlin 回传，环槽的深度纹理没人建 —— 只在没有时建一次。
-             * 不能每帧按 512×288 重建：上采样那一步会把它改成它需要的尺寸，
-             * 两边来回重建会让内容错乱（实测灰度为三条重复的亮带）。 */
-            /* 与老管道一致的格式：深度图是单通道 R8。写成四通道时显示侧按单通道读，
-             * 每四个像素才读到一个，横向拉成条状（实测表现为百叶窗）。 */
-            if (newest->depth.tex == 0 && !ensureTarget(newest->depth, 512, 288, GL_R8, true)) return;
-            depthGlPipeDepthToTexture(newest->depth.tex, newest->depth.w, newest->depth.h, gDepthInvert.load());
-            {
-                /* 每 120 帧读回一个像素，确认深度真的落进纹理（不是全 0） */
-                static int probeTick = 0;
-                if (++probeTick % 120 == 0) depthGlPipeProbeDepthTexture(newest->depth.tex, newest->depth.w, newest->depth.h);
-            }
-            newest->depthReady = true;
-            newest->depthMs = (long long) nowMs();
-            c.ringLateMs.push_back((float) (newest->depthMs - newest->tsMs));
+        /* 按帧号精确落槽：深度必须贴住它自己那一帧 */
+        const long long want = gPipeGrabSeq.load();
+        for (RingSlot &s2 : c.ringSlots) {
+            if (!s2.hasFrame || s2.seq != want) continue;
+            if (!uploadDepthToTarget(s2.depth, depth8, 512, 288, s2.lowColor)) continue;
+            s2.depthReady = true;
+            s2.depthMs = (long long) nowMs();
+            c.ringLateMs.push_back((float) (s2.depthMs - s2.tsMs));
             if (c.ringLateMs.size() > 64) c.ringLateMs.erase(c.ringLateMs.begin());
             static int pipeLog = 0;
             if (++pipeLog % 60 == 0) {
                 LOGI_RAW("新管线：深度已写入槽 %lld（%dx%d），刷新 %d 次",
-                         (long long) newest->seq, newest->depth.w, newest->depth.h, pipeLog);
+                         (long long) s2.seq, s2.depth.w, s2.depth.h, pipeLog);
             }
+            break;
         }
         return;
     }

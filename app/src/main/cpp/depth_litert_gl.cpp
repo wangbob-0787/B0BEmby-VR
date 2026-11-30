@@ -1000,3 +1000,21 @@ extern "C" void depthGlPipeProbeDepthTexture(unsigned int tex, int w, int h) {
   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint) prev);
   LOGI("S3 纹理探针：中心像素 rgba=%d,%d,%d,%d（目标 %dx%d）", px[0], px[1], px[2], px[3], w, h);
 }
+
+// 渲染线程：把模型输出缓冲读回 CPU（512×288 float32）。
+// 走这条路是为了复用老管道那段"打包 RGBA8 + 翻行 + glTexSubImage2D"的成熟逻辑，
+// 先保证画面正确；显存直写以后再谈。
+extern "C" int depthGlPipeReadOutput(float* dst, int maxCount) {
+  if (dst == nullptr || maxCount <= 0 || gPipeOutSsbo == 0) return 0;
+  const int want = kPipeInW * kPipeInH;
+  const int n = want < maxCount ? want : maxCount;
+  glBindBuffer(GL_SHADER_STORAGE_BUFFER, gPipeOutSsbo);
+  int got = 0;
+  if (void* map = glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr) (n * sizeof(float)), GL_MAP_READ_BIT)) {
+    memcpy(dst, map, (size_t) n * sizeof(float));
+    glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    got = n;
+  }
+  glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+  return got;
+}
