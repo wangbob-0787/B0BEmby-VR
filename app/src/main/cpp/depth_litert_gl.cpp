@@ -20,6 +20,7 @@
 #include <GLES3/gl31.h>  // SSBO（GL_SHADER_STORAGE_BUFFER）是 ES 3.1 才有；ES 3.0 头里没有
 
 #include <atomic>
+#include <thread>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -515,4 +516,150 @@ Java_com_xxxx_emby_1vr_vr_VrNative_nativeDepthGlWarmup(JNIEnv* env, jobject /*th
   env->GetByteArrayRegion(modelBytes, 0, len, reinterpret_cast<jbyte*>(tmp.data()));
   depthGlPipePrepare(tmp.data(), tmp.size());
   LOGI("S1：模型已交给渲染线程（%d B）", (int) len);
+}
+
+// ============================================================================
+// S1b：推理改用独立线程 + 与渲染共享的 EGL 上下文。
+//
+// 为什么不是"就在渲染上下文里跑"：实测同步跑一次 69.3 ms，比独立跑（28 ms）慢一倍多，
+// 因为和画面抢同一块显卡（2026-11-30 18:28）。共享上下文的意义是：缓冲对象两边都能看见，
+// 但提交推理在另一条线程，不阻塞交帧。
+// ============================================================================
+namespace {
+
+std::atomic<bool> gSharedStartRequested{false};
+std::atomic<bool> gSharedReady{false};
+std::atomic<int> gSharedFrames{0};
+
+void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
+  if (!eglMakeCurrent(dpy, surf, surf, ctx)) {
+    LOGE("S1b：推理线程 makeCurrent 失败");
+    return;
+  }
+  LiteRtApi api;
+  if (!loadApi(api)) {
+    LOGE("S1b：LiteRT 库加载失败");
+    return;
+  }
+  LiteRtEnvOptionAbi envOpts[2] = {};
+  envOpts[0].tag = 6;
+  envOpts[0].value.value.ptr = reinterpret_cast<void*>(dpy);
+  envOpts[1].tag = 7;
+  envOpts[1].value.value.ptr = reinterpret_cast<void*>(ctx);
+  LiteRtEnvironment env = nullptr;
+  if (api.createEnvironment(2, envOpts, &env) != kLiteRtSuccess) {
+    LOGE("S1b：环境创建失败");
+    return;
+  }
+  bool interop = false;
+  api.supportsClGlInterop(env, &interop);
+
+  LiteRtOptions options = nullptr;
+  api.createOptions(&options);
+  api.setHwAccelerators(options, kLiteRtHwAccelGpu);
+  LiteRtModel model = nullptr;
+  if (api.createModelFromBuffer(env, gPipeModel.data(), gPipeModel.size(), &model) != kLiteRtSuccess) {
+    LOGE("S1b：模型加载失败");
+    return;
+  }
+  LiteRtCompiledModel compiled = nullptr;
+  if (api.createCompiledModel(env, model, options, &compiled) != kLiteRtSuccess) {
+    LOGE("S1b：模型编译失败");
+    return;
+  }
+  bool fully = false;
+  api.isNonCpuFullyAccelerated(compiled, &fully);
+
+  LiteRtTensorBufferRequirements inReqs = nullptr, outReqs = nullptr;
+  api.getInputBufferRequirements(compiled, 0, 0, &inReqs);
+  api.getOutputBufferRequirements(compiled, 0, 0, &outReqs);
+  size_t inBytes = 0, outBytes = 0;
+  api.getRequirementsBufferSize(inReqs, &inBytes);
+  api.getRequirementsBufferSize(outReqs, &outBytes);
+
+  LiteRtSignature sig = nullptr;
+  LiteRtTensor inTensor = nullptr, outTensor = nullptr;
+  LiteRtRankedTensorTypeAbi inType{}, outType{};
+  api.getModelSignature(model, 0, &sig);
+  api.getSignatureInputTensor(sig, 0, &inTensor);
+  api.getRankedTensorType(inTensor, &inType);
+  api.getSignatureOutputTensor(sig, 0, &outTensor);
+  api.getRankedTensorType(outTensor, &outType);
+
+  GLuint inBo = 0, outBo = 0;
+  glGenBuffers(1, &inBo);
+  glBindBuffer(GL_SHADER_STORAGE_BUFFER, inBo);
+  glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(inBytes), nullptr, GL_DYNAMIC_DRAW);
+  glGenBuffers(1, &outBo);
+  glBindBuffer(GL_SHADER_STORAGE_BUFFER, outBo);
+  glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(outBytes), nullptr, GL_DYNAMIC_DRAW);
+  glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+  LiteRtTensorBuffer inBuf = nullptr, outBuf = nullptr;
+  if (api.createTensorBufferFromGlBuffer(env, &inType, GL_SHADER_STORAGE_BUFFER, inBo, inBytes, 0, nullptr, &inBuf) !=
+          kLiteRtSuccess ||
+      api.createTensorBufferFromGlBuffer(env, &outType, GL_SHADER_STORAGE_BUFFER, outBo, outBytes, 0, nullptr,
+                                         &outBuf) != kLiteRtSuccess) {
+    LOGE("S1b：GL 缓冲绑定失败（interop=%d）", interop ? 1 : 0);
+    return;
+  }
+  LOGI("S1b 就绪：interop=%d 全速加速=%d 输入 %zu B 输出 %zu B（独立线程 + 共享上下文）", interop ? 1 : 0,
+       fully ? 1 : 0, inBytes, outBytes);
+  gSharedReady.store(true);
+
+  LiteRtTensorBuffer ins[1] = {inBuf};
+  LiteRtTensorBuffer outs[1] = {outBuf};
+  double sum = 0.0;
+  for (;;) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const int st = api.run(compiled, 0, 1, ins, 1, outs);
+    const auto t1 = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    sum += ms;
+    const int n = gSharedFrames.fetch_add(1) + 1;
+    if (n % 20 == 0) {
+      LOGI("S1b 计时：第 %d 次 本次 %.1f ms 最近均值 %.1f ms（返回 %d）", n, ms, sum / (n % 20 == 0 ? 20 : 1), st);
+      sum = 0.0;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+}
+
+}  // namespace
+
+// 渲染线程调用：用当前渲染上下文作为 share context，另起一条推理线程
+extern "C" void depthGlPipeStartShared() {
+  if (gSharedStartRequested.exchange(true)) return;
+  if (gPipeModel.empty()) {
+    LOGE("S1b：还没有模型");
+    return;
+  }
+  EGLDisplay dpy = eglGetCurrentDisplay();
+  EGLContext renderCtx = eglGetCurrentContext();
+  if (dpy == EGL_NO_DISPLAY || renderCtx == EGL_NO_CONTEXT) {
+    LOGE("S1b：当前线程没有 EGL 上下文");
+    return;
+  }
+  const EGLint cfgAttrs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+                             EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE};
+  EGLConfig config = nullptr;
+  EGLint num = 0;
+  if (!eglChooseConfig(dpy, cfgAttrs, &config, 1, &num) || num < 1) {
+    LOGE("S1b：eglChooseConfig 失败");
+    return;
+  }
+  const EGLint ctxAttrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+  EGLContext sharedCtx = eglCreateContext(dpy, config, renderCtx, ctxAttrs);
+  if (sharedCtx == EGL_NO_CONTEXT) {
+    LOGE("S1b：共享上下文创建失败");
+    return;
+  }
+  const EGLint pbAttrs[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
+  EGLSurface surf = eglCreatePbufferSurface(dpy, config, pbAttrs);
+  if (surf == EGL_NO_SURFACE) {
+    LOGE("S1b：pbuffer 创建失败");
+    return;
+  }
+  std::thread(sharedInferLoop, dpy, sharedCtx, surf).detach();
+  LOGI("S1b：推理线程已启动");
 }

@@ -45,6 +45,7 @@
 // 深度零拷贝 S1：渲染上下文内的 LiteRT 环境（实现在 depth_litert_gl.cpp）
 extern "C" bool depthGlPipeWarmupIfPending();
 extern "C" void depthGlPipeTick();
+extern "C" void depthGlPipeStartShared();
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -10326,9 +10327,9 @@ void frameLoop(VrContext &c) {
         {
             static int frameTick = 0;
             if (++frameTick % 60 == 0) {
-                /* 模型可能在播放开始后才由 Kotlin 交过来，这里每 60 帧再看一眼待加载标记 */
-                depthGlPipeWarmupIfPending();
-                depthGlPipeTick();
+                /* 模型可能在播放开始后才由 Kotlin 交过来，这里每 60 帧再看一眼待加载标记；
+                 * 拿到模型后改用"独立推理线程 + 共享上下文"，不再在本线程跑推理（实测本线程 69ms） */
+                if (depthGlPipeWarmupIfPending()) depthGlPipeStartShared();
             }
         }
 
