@@ -35,6 +35,9 @@ object VrNative {
     /** S1：把模型交给渲染线程，在渲染自己的显卡上下文里建常驻推理环境（不另起上下文） */
     external fun nativeDepthGlWarmup(modelBytes: ByteArray)
 
+    /** 深度管线开关：0=老路 1=仅建环境 2=画面与深度都留在显卡（S2/S3） */
+    external fun nativeSetDepthGlPipe(mode: Int)
+
     private external fun nativeStartVr(activity: android.app.Activity): Boolean
 
     private external fun nativeStopVr()

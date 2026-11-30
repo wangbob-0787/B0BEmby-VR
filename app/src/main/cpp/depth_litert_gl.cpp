@@ -586,14 +586,16 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
   api.getSignatureOutputTensor(sig, 0, &outTensor);
   api.getRankedTensorType(outTensor, &outType);
 
+  /* S2/S3：直接用渲染线程建好的两块 SSBO（共享上下文可见），不再自己新建 */
   GLuint inBo = 0, outBo = 0;
-  glGenBuffers(1, &inBo);
-  glBindBuffer(GL_SHADER_STORAGE_BUFFER, inBo);
-  glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(inBytes), nullptr, GL_DYNAMIC_DRAW);
-  glGenBuffers(1, &outBo);
-  glBindBuffer(GL_SHADER_STORAGE_BUFFER, outBo);
-  glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(outBytes), nullptr, GL_DYNAMIC_DRAW);
-  glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+  for (int i = 0; i < 25 && (inBo == 0 || outBo == 0); i++) {
+    depthGlPipeBuffers(&inBo, &outBo);
+    if (inBo == 0 || outBo == 0) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  }
+  if (inBo == 0 || outBo == 0) {
+    LOGE("S1b：渲染侧 SSBO 还没建好，放弃");
+    return;
+  }
 
   LiteRtTensorBuffer inBuf = nullptr, outBuf = nullptr;
   if (api.createTensorBufferFromGlBuffer(env, &inType, GL_SHADER_STORAGE_BUFFER, inBo, inBytes, 0, nullptr, &inBuf) !=
@@ -662,4 +664,147 @@ extern "C" void depthGlPipeStartShared() {
   }
   std::thread(sharedInferLoop, dpy, sharedCtx, surf).detach();
   LOGI("S1b：推理线程已启动");
+}
+
+// ============================================================================
+// S2/S3：画面直接写进模型输入（渲染线程 compute），深度结果直接写成纹理。
+// 两者都在渲染上下文里跑 GL，模型推理在共享上下文的线程里跑；只交换两块 SSBO。
+// 开关：depth_gl_pipe=2（默认 0，不动老路）。
+// ============================================================================
+namespace {
+
+constexpr int kPipeInW = 512;
+constexpr int kPipeInH = 288;
+
+GLuint gPipeScaleProg = 0;
+GLuint gPipeDepthProg = 0;
+GLuint gPipeInSsbo = 0;
+GLuint gPipeOutSsbo = 0;
+bool gPipeGlReady = false;
+
+const char* kScaleShader =
+    "#version 310 es\n"
+    "layout(local_size_x=16, local_size_y=16) in;\n"
+    "uniform sampler2D uSrc;\n"
+    "layout(std430, binding=0) writeonly buffer Dst { float v[]; };\n"
+    "void main(){\n"
+    "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
+    "  if (p.x >= 512 || p.y >= 288) return;\n"
+    "  vec2 uv = (vec2(p) + vec2(0.5)) / vec2(512.0, 288.0);\n"
+    "  vec3 c = textureLod(uSrc, uv, 0.0).rgb;\n"
+    "  int i = (p.y * 512 + p.x) * 3;\n"
+    "  v[i] = c.r; v[i+1] = c.g; v[i+2] = c.b;\n"
+    "}\n";
+
+const char* kDepthShader =
+    "#version 310 es\n"
+    "layout(local_size_x=16, local_size_y=16) in;\n"
+    "layout(std430, binding=0) readonly buffer Src { float d[]; };\n"
+    "layout(rgba8, binding=1) writeonly uniform highp image2D uDst;\n"
+    "uniform ivec2 uDstSize;\n"
+    "void main(){\n"
+    "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
+    "  if (p.x >= uDstSize.x || p.y >= uDstSize.y) return;\n"
+    "  vec2 uv = (vec2(p) + vec2(0.5)) / vec2(uDstSize);\n"
+    "  int sx = int(uv.x * 512.0);\n"
+    "  int sy = int(uv.y * 288.0);\n"
+    "  float dep = clamp(d[sy * 512 + sx], 0.0, 1.0);\n"
+    "  imageStore(uDst, p, vec4(0.5, 0.5, 0.5, dep));\n"
+    "}\n";
+
+GLuint compileCompute(const char* src) {
+  GLuint sh = glCreateShader(GL_COMPUTE_SHADER);
+  glShaderSource(sh, 1, &src, nullptr);
+  glCompileShader(sh);
+  GLint ok = 0;
+  glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+  if (!ok) {
+    char log[512];
+    glGetShaderInfoLog(sh, sizeof(log), nullptr, log);
+    LOGE("S2/S3 着色器编译失败：%s", log);
+    glDeleteShader(sh);
+    return 0;
+  }
+  GLuint prog = glCreateProgram();
+  glAttachShader(prog, sh);
+  glLinkProgram(prog);
+  glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    char log[512];
+    glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
+    LOGE("S2/S3 着色器链接失败：%s", log);
+    glDeleteProgram(prog);
+    glDeleteShader(sh);
+    return 0;
+  }
+  glDeleteShader(sh);
+  return prog;
+}
+
+}  // namespace
+
+/** 渲染线程：建两个 compute 程序与两块 SSBO（与推理线程共享） */
+extern "C" bool depthGlPipeGlEnsure() {
+  if (gPipeGlReady) return true;
+  gPipeScaleProg = compileCompute(kScaleShader);
+  gPipeDepthProg = compileCompute(kDepthShader);
+  if (gPipeScaleProg == 0 || gPipeDepthProg == 0) return false;
+  glGenBuffers(1, &gPipeInSsbo);
+  glBindBuffer(GL_SHADER_STORAGE_BUFFER, gPipeInSsbo);
+  glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr) (kPipeInW * kPipeInH * 3 * sizeof(float)), nullptr,
+               GL_DYNAMIC_DRAW);
+  glGenBuffers(1, &gPipeOutSsbo);
+  glBindBuffer(GL_SHADER_STORAGE_BUFFER, gPipeOutSsbo);
+  glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr) (kPipeInW * kPipeInH * sizeof(float)), nullptr,
+               GL_DYNAMIC_DRAW);
+  glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+  gPipeGlReady = true;
+  LOGI("S2/S3：compute 程序与 SSBO 就绪（输入 %d B 输出 %d B）",
+       (int) (kPipeInW * kPipeInH * 3 * sizeof(float)), (int) (kPipeInW * kPipeInH * sizeof(float)));
+  return true;
+}
+
+/** 渲染线程：把这一帧画面（2D 纹理）缩放并写进模型输入 SSBO */
+extern "C" void depthGlPipeScaleFrame(GLuint srcTex) {
+  if (!gPipeGlReady || srcTex == 0) return;
+  glUseProgram(gPipeScaleProg);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, srcTex);
+  glUniform1i(glGetUniformLocation(gPipeScaleProg, "uSrc"), 0);
+  glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gPipeInSsbo);
+  glDispatchCompute((kPipeInW + 15) / 16, (kPipeInH + 15) / 16, 1);
+  glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glUseProgram(0);
+}
+
+/** 渲染线程：把模型输出 SSBO 写成深度纹理（RGBA8，A 通道存深度） */
+extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH) {
+  if (!gPipeGlReady || dstTex == 0 || dstW <= 0 || dstH <= 0) return;
+  glUseProgram(gPipeDepthProg);
+  glBindImageTexture(1, dstTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+  glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gPipeOutSsbo);
+  glUniform2i(glGetUniformLocation(gPipeDepthProg, "uDstSize"), dstW, dstH);
+  glDispatchCompute((dstW + 15) / 16, (dstH + 15) / 16, 1);
+  glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+  glUseProgram(0);
+}
+
+/** 供推理线程取两块 SSBO 的 id（跨上下文共享对象） */
+extern "C" void depthGlPipeBuffers(unsigned int* inBo, unsigned int* outBo) {
+  if (inBo) *inBo = gPipeInSsbo;
+  if (outBo) *outBo = gPipeOutSsbo;
+}
+
+
+namespace {
+std::atomic<int> gPipeMode{0};
+}
+
+extern "C" void depthGlPipeSetMode(int mode) { gPipeMode.store(mode); }
+extern "C" int depthGlPipeMode() { return gPipeMode.load(); }
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_xxxx_emby_1vr_vr_VrNative_nativeSetDepthGlPipe(JNIEnv* /*env*/, jobject /*thiz*/, jint mode) {
+  depthGlPipeSetMode((int) mode);
 }

@@ -46,6 +46,10 @@
 extern "C" bool depthGlPipeWarmupIfPending();
 extern "C" void depthGlPipeTick();
 extern "C" void depthGlPipeStartShared();
+extern "C" bool depthGlPipeGlEnsure();
+extern "C" void depthGlPipeScaleFrame(unsigned int srcTex);
+extern "C" void depthGlPipeDepthToTexture(unsigned int dstTex, int dstW, int dstH);
+extern "C" int depthGlPipeMode();
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -3946,7 +3950,9 @@ std::atomic<int> gSwapWaitOk{0};
 std::atomic<int> gSwapWaitTimeout{0};
 std::atomic<int> gSwapWaitError{0};
 std::atomic<int> gEyeWaitTimeout{0};    // 眼缓冲（投影层）单独计数
-std::atomic<int> gLastLayerCount{0};    // 上一帧实际提交给 xrEndFrame 的图层数（阶梯实验要看这个）
+std::atomic<int> gLastLayerCount{0};
+/* 深度管线开关：0=老路（读回内存） 1=仅建环境 2=画面与深度都留在显卡（S2/S3） */
+/* 深度管线开关由 depth_litert_gl.cpp 持有（JNI 设置），这里只读 */
 
 /*
  * 黑纹诊断用的运行时开关（2026-10-09 父亲要求：多给参数，就能多做实验，不用反复编译）。
@@ -7285,9 +7291,14 @@ void main() {
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     }
     const double readT0 = nowMs();
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
-    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, (void *) 0);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    if (depthGlPipeMode() == 2 && depthGlPipeGlEnsure()) {
+        /* S2：不再读回内存，直接把这帧（已在 depthGrabTex 里，正好是模型输入尺寸）写进输入 SSBO */
+        depthGlPipeScaleFrame(c.depthGrabTex);
+    } else {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
+        glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, (void *) 0);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    }
     if (slot.fence) { glDeleteSync(slot.fence); slot.fence = nullptr; }
     slot.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     slot.seq = seq;
@@ -7860,7 +7871,11 @@ void uploadDepthIfFresh(VrContext &c) {
     long long seq = -1;
     if (!takeDepthResult(buf, &w, &h, &seq)) return;
     if (seq >= 0) return;    // 环里的结果，环那条路自己收
-    if (uploadDepthToTarget(c.depth, buf, w, h, c.depthGrabPixels)) {
+    if (depthGlPipeMode() == 2 && c.depth.tex != 0) {
+        /* S3：深度结果不回内存，直接从模型输出 SSBO 写成深度纹理 */
+        depthGlPipeDepthToTexture(c.depth.tex, c.depth.w, c.depth.h);
+        c.depthUpDirty = true;
+    } else if (uploadDepthToTarget(c.depth, buf, w, h, c.depthGrabPixels)) {
         c.depthUpDirty = true;
     }
 }

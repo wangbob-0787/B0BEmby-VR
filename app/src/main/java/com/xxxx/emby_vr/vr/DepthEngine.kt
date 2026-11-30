@@ -328,6 +328,9 @@ object DepthEngine {
                 // 显卡缓冲自检已移到独立进程（DepthSelfTestActivity，:depthtest）：
                 // 在主进程另建 EGL 上下文会让渲染线程 SIGSEGV（2026-11-30 实机三次）。
                 // S1：零拷贝管线预热——把模型交给渲染线程，由它在自己的上下文里建环境。
+                if (VrTuning.depthGlPipe > 0 && VrNative.loaded) {
+                    VrNative.nativeSetDepthGlPipe(VrTuning.depthGlPipe)
+                }
                 if (VrTuning.depthGlPipe == 1 && VrNative.loaded) {
                     try {
                         val bytes = context.assets.open(asset).use { it.readBytes() }
@@ -349,6 +352,8 @@ object DepthEngine {
      */
     fun submitFrame(rgba: ByteArray, w: Int, h: Int, seq: Long) {
         if (!active || w <= 0 || h <= 0) return
+        /* 管线模式 2：推理与数据都在原生侧（显卡缓冲），不再走这条读回内存的路 */
+        if (VrTuning.depthGlPipe == 2) return
         /*
          * 调参换了推理后端（CPU/显卡）或模型：当场重建解释器，不用重装、不用重起播。
          * 只在两帧之间做，推理进行中不打断。
