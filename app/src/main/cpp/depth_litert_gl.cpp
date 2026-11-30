@@ -17,7 +17,7 @@
 #include <dlfcn.h>
 #include <android/log.h>
 #include <EGL/egl.h>
-#include <GLES3/gl3.h>
+#include <GLES3/gl31.h>  // SSBO（GL_SHADER_STORAGE_BUFFER）是 ES 3.1 才有；ES 3.0 头里没有
 
 #include <chrono>
 #include <cstdint>
