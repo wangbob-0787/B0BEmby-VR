@@ -637,7 +637,11 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
         glFinish();
         std::vector<float> probe(4096, 0.f);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, outBo);
-        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr) (probe.size() * sizeof(float)), probe.data());
+        if (void* map = glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0,
+                                         (GLsizeiptr) (probe.size() * sizeof(float)), GL_MAP_READ_BIT)) {
+          memcpy(probe.data(), map, probe.size() * sizeof(float));
+          glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+        }
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         float mn = 1e9f, mx = -1e9f, acc = 0.f;
         int nz = 0;
@@ -649,6 +653,27 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
         }
         LOGI("S1b 输出探针：min=%.4f max=%.4f 均值=%.4f 非零 %d/%zu 首个=%.4f", mn, mx, acc / (float) probe.size(), nz,
              probe.size(), probe[0]);
+        /* 输入缓冲同样看一眼：画面到底有没有写进模型输入 */
+        {
+          std::vector<float> in(4096, 0.f);
+          glBindBuffer(GL_SHADER_STORAGE_BUFFER, inBo);
+          if (void* map = glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0,
+                                           (GLsizeiptr) (in.size() * sizeof(float)), GL_MAP_READ_BIT)) {
+            memcpy(in.data(), map, in.size() * sizeof(float));
+            glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+          }
+          glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+          float imn = 1e9f, imx = -1e9f, iacc = 0.f;
+          int inz = 0;
+          for (float v : in) {
+            if (v < imn) imn = v;
+            if (v > imx) imx = v;
+            iacc += v;
+            if (v != 0.f) inz++;
+          }
+          LOGI("S1b 输入探针：min=%.4f max=%.4f 均值=%.4f 非零 %d/%zu", imn, imx, iacc / (float) in.size(), inz,
+               in.size());
+        }
       }
     }
   }
@@ -841,4 +866,20 @@ extern "C" int depthGlPipeMode() { return gPipeMode.load(); }
 extern "C" JNIEXPORT void JNICALL
 Java_com_xxxx_emby_1vr_vr_VrNative_nativeSetDepthGlPipe(JNIEnv* /*env*/, jobject /*thiz*/, jint mode) {
   depthGlPipeSetMode((int) mode);
+}
+
+
+// 渲染线程：深度纹理写完后读回中心一个像素，确认里面真的有深度值
+extern "C" void depthGlPipeProbeDepthTexture(unsigned int tex, int w, int h) {
+  if (tex == 0 || w <= 0 || h <= 0) return;
+  static GLuint fbo = 0;
+  if (fbo == 0) glGenFramebuffers(1, &fbo);
+  GLint prev = 0;
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  unsigned char px[4] = {0, 0, 0, 0};
+  glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  glBindFramebuffer(GL_FRAMEBUFFER, (GLuint) prev);
+  LOGI("S3 纹理探针：中心像素 rgba=%d,%d,%d,%d（目标 %dx%d）", px[0], px[1], px[2], px[3], w, h);
 }
