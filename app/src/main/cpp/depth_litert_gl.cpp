@@ -631,6 +631,23 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
     if (n % 20 == 0) {
       LOGI("S1b 计时：第 %d 次 本次 %.1f ms 最近 20 次均值 %.1f ms（返回 %d）", n, ms, sum / 20.0, st);
       sum = 0.0;
+      /* 探针：把输出 SSBO 的前 4096 个 float 读回来，确认模型真的写进了这块缓冲 */
+      {
+        std::vector<float> probe(4096, 0.f);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, outBo);
+        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, (GLsizeiptr) (probe.size() * sizeof(float)), probe.data());
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        float mn = 1e9f, mx = -1e9f, acc = 0.f;
+        int nz = 0;
+        for (float v : probe) {
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+          acc += v;
+          if (v != 0.f) nz++;
+        }
+        LOGI("S1b 输出探针：min=%.4f max=%.4f 均值=%.4f 非零 %d/%zu 首个=%.4f", mn, mx, acc / (float) probe.size(), nz,
+             probe.size(), probe[0]);
+      }
     }
   }
 }
