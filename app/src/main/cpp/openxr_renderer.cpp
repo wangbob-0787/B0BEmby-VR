@@ -8200,10 +8200,16 @@ void applyRingDepth(VrContext &c) {
         constexpr float SPAN_HI = 0.10f;
         const int got = depthGlPipeReadOutput(raw.data(), (int) raw.size());
         if (got <= 0) return;
-        for (int k = 0; k < got; k++) {
-            float v = (raw[(size_t) k] - SPAN_LO) / (SPAN_HI - SPAN_LO);
-            v = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
-            depth8[(size_t) k] = (unsigned char) (v * 255.f + 0.5f);
+        /* 模型输出是"顶行在前"；uploadDepthToTarget 期待"第 0 行=画面底部"并在内部翻一次，
+         * 所以这里先翻回底部在前，避免两次翻转造成整幅上下颠倒（实测过一次）。 */
+        for (int y = 0; y < 288; y++) {
+            const int sy = 287 - y;
+            for (int x = 0; x < 512; x++) {
+                const size_t src = (size_t) sy * 512 + x;
+                float v = (raw[src] - SPAN_LO) / (SPAN_HI - SPAN_LO);
+                v = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+                depth8[(size_t) y * 512 + x] = (unsigned char) (v * 255.f + 0.5f);
+            }
         }
         /* 按帧号精确落槽：深度必须贴住它自己那一帧 */
         const long long want = gPipeGrabSeq.load();
