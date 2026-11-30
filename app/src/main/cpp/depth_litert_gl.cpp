@@ -532,6 +532,9 @@ std::atomic<bool> gSharedReady{false};
 std::atomic<int> gFramePending{0};   // 渲染线程置，推理线程消费：有新画面才算一次
 std::atomic<int> gSharedFrames{0};
 
+/* 前置声明：定义在文件末尾（S2/S3 那一节），这里先用 */
+extern "C" void depthGlPipeBuffers(unsigned int* inBo, unsigned int* outBo);
+
 void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
   if (!eglMakeCurrent(dpy, surf, surf, ctx)) {
     LOGE("S1b：推理线程 makeCurrent 失败");
