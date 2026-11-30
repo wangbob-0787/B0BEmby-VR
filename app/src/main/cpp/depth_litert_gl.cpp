@@ -530,6 +530,8 @@ namespace {
 std::atomic<bool> gSharedStartRequested{false};
 std::atomic<bool> gSharedReady{false};
 std::atomic<int> gFramePending{0};   // 渲染线程置，推理线程消费：有新画面才算一次
+constexpr int kPipeInW = 512;   // 模型输入/输出宽
+constexpr int kPipeInH = 288;
 std::atomic<float> gPipeSpanLo{0.f};   // 模型输出 2% 分位
 std::atomic<float> gPipeSpanHi{1.f};   // 模型输出 98% 分位
 std::atomic<int> gSharedFrames{0};
@@ -764,9 +766,6 @@ extern "C" void depthGlPipeStartShared() {
 // 开关：depth_gl_pipe=2（默认 0，不动老路）。
 // ============================================================================
 namespace {
-
-constexpr int kPipeInW = 512;
-constexpr int kPipeInH = 288;
 
 GLuint gPipeScaleProg = 0;
 GLuint gPipeDepthProg = 0;
