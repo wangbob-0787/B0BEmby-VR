@@ -95,9 +95,10 @@ struct LiteRtApi {
                                                  LiteRtGLenum target, LiteRtGLuint id, size_t size, size_t offset,
                                                  LiteRtGlBufferDeallocator deallocator, LiteRtTensorBuffer* buffer) = nullptr;
   void (*destroyTensorBuffer)(LiteRtTensorBuffer buffer) = nullptr;
-  LiteRtStatus (*setInputTensor)(LiteRtCompiledModel compiled, LiteRtParamIndex index, LiteRtTensorBuffer buffer) = nullptr;
-  LiteRtStatus (*getOutputTensor)(LiteRtCompiledModel compiled, LiteRtParamIndex index, LiteRtTensorBuffer* buffer) = nullptr;
-  LiteRtStatus (*run)(LiteRtCompiledModel compiled, int start_index) = nullptr;
+  // 2.4 的 C 接口没有单独 set/get 缓冲：输入输出缓冲在 run 时一起给
+  LiteRtStatus (*run)(LiteRtCompiledModel compiled, LiteRtParamIndex signature_index, size_t num_input_buffers,
+                      LiteRtTensorBuffer* input_buffers, size_t num_output_buffers,
+                      LiteRtTensorBuffer* output_buffers) = nullptr;
 };
 
 template <typename T>
@@ -139,8 +140,6 @@ bool loadApi(LiteRtApi& api) {
   ok &= bind(api.handle, api.destroyRequirements, "LiteRtDestroyTensorBufferRequirements");
   ok &= bind(api.handle, api.createTensorBufferFromGlBuffer, "LiteRtCreateTensorBufferFromGlBuffer");
   ok &= bind(api.handle, api.destroyTensorBuffer, "LiteRtDestroyTensorBuffer");
-  ok &= bind(api.handle, api.setInputTensor, "LiteRtSetCompiledModelInputTensor");
-  ok &= bind(api.handle, api.getOutputTensor, "LiteRtGetCompiledModelOutputTensor");
   ok &= bind(api.handle, api.run, "LiteRtRunCompiledModel");
   return ok;
 }
@@ -293,15 +292,13 @@ Java_com_xxxx_emby_1vr_vr_VrNative_nativeDepthGlSelfTest(JNIEnv* env, jobject /*
       snprintf(out, sizeof(out), "输出 GL 缓冲绑定失败（interop=%d）", interop ? 1 : 0);
       break;
     }
-    if (api.setInputTensor(compiled, 0, inBuf) != kLiteRtSuccess) {
-      snprintf(out, sizeof(out), "输入张量挂载失败");
-      break;
-    }
 
     const int runs = iterations > 0 ? iterations : 10;
     for (int i = 0; i < runs; ++i) {
       const auto t0 = std::chrono::steady_clock::now();
-      const int st = api.run(compiled, 0);
+      LiteRtTensorBuffer inputs[1] = {inBuf};
+      LiteRtTensorBuffer outputs[1] = {outBuf};
+      const int st = api.run(compiled, 0, 1, inputs, 1, outputs);
       const auto t1 = std::chrono::steady_clock::now();
       if (st != kLiteRtSuccess) {
         snprintf(out, sizeof(out), "第 %d 次推理返回 %d", i, st);
