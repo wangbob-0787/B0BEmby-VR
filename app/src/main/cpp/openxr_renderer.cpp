@@ -53,6 +53,7 @@ extern "C" int depthGlPipeMode();
 extern "C" void depthGlPipeNotifyFrame();
 extern "C" void depthGlPipeProbeDepthTexture(unsigned int tex, int w, int h);
 extern "C" int depthGlPipeReadOutput(float* dst, int maxCount);
+extern "C" int depthGlPipeOutSeq();
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -8193,6 +8194,12 @@ void applyRingDepth(VrContext &c) {
         /* 新管线：模型输出在显存里，先读回 CPU，再复用老管道那套打包上传
          * （RGB=这一帧的低分画面、A=深度、翻行、glTexSubImage2D）。
          * 这样格式与上采样的读取方式天然配套，先保证画面正确。 */
+        /* 深度 40~60 毫秒才更新一次，每帧读回 590KB 纯属浪费（实测把帧率压到 18）。
+         * 只有推理产出新结果时才读回并上传。 */
+        static int lastSeq = -1;
+        const int seqNow = depthGlPipeOutSeq();
+        if (seqNow == lastSeq) return;
+        lastSeq = seqNow;
         static std::vector<float> raw(512 * 288);
         static std::vector<unsigned char> depth8(512 * 288);
         /* 归一化区间：先用实测固定值（模型输出只落在 0.05~0.10），自适应以后再上 */

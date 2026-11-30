@@ -530,6 +530,7 @@ namespace {
 std::atomic<bool> gSharedStartRequested{false};
 std::atomic<bool> gSharedReady{false};
 std::atomic<int> gFramePending{0};   // 渲染线程置，推理线程消费：有新画面才算一次
+std::atomic<int> gOutSeq{0};         // 推理线程每出一帧结果 +1（渲染侧据此决定是否读回）
 constexpr int kPipeInW = 512;   // 模型输入/输出宽
 constexpr int kPipeInH = 288;
 std::atomic<float> gPipeSpanLo{0.f};   // 模型输出 2% 分位
@@ -637,6 +638,7 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
     const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     sum += ms;
     const int n = gSharedFrames.fetch_add(1) + 1;
+    gOutSeq.fetch_add(1);
     if (n % 20 == 0) {
       LOGI("S1b 计时：第 %d 次 本次 %.1f ms 最近 20 次均值 %.1f ms（返回 %d）", n, ms, sum / 20.0, st);
       sum = 0.0;
@@ -959,6 +961,9 @@ extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH, int
 
 /** 供推理线程取两块 SSBO 的 id（跨上下文共享对象） */
 extern "C" void depthGlPipeNotifyFrame() { gFramePending.store(1); }
+
+/** 当前推理结果的序号；渲染侧比对它判断有没有新结果 */
+extern "C" int depthGlPipeOutSeq() { return gOutSeq.load(); }
 
 extern "C" void depthGlPipeBuffers(unsigned int* inBo, unsigned int* outBo) {
   if (inBo) *inBo = gPipeInSsbo;
