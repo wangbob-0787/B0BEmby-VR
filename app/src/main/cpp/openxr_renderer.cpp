@@ -8194,8 +8194,10 @@ void applyRingDepth(VrContext &c) {
             if (newest == nullptr || s.tsMs > newest->tsMs) newest = &s;
         }
         if (newest != nullptr) {
-            /* 新管线不再经过 Kotlin 回传，环槽的深度纹理没人建 —— 这里按模型输出尺寸建一次 */
-            if (!ensureTarget(newest->depth, 512, 288, GL_RGBA8, true)) return;
+            /* 新管线不再经过 Kotlin 回传，环槽的深度纹理没人建 —— 只在没有时建一次。
+             * 不能每帧按 512×288 重建：上采样那一步会把它改成它需要的尺寸，
+             * 两边来回重建会让内容错乱（实测灰度为三条重复的亮带）。 */
+            if (newest->depth.tex == 0 && !ensureTarget(newest->depth, 512, 288, GL_RGBA8, true)) return;
             depthGlPipeDepthToTexture(newest->depth.tex, newest->depth.w, newest->depth.h, gDepthInvert.load());
             {
                 /* 每 120 帧读回一个像素，确认深度真的落进纹理（不是全 0） */
