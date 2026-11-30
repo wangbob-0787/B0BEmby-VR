@@ -69,6 +69,13 @@
         android:usesCleartextTraffic="true"
         android:supportsRtl="true">
 
+        <!-- 显卡缓冲推理自检：必须独立进程运行（在主进程里另建 EGL 上下文会让渲染线程崩） -->
+        <activity
+            android:name=".DepthSelfTestActivity"
+            android:exported="true"
+            android:process=":depthtest"
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

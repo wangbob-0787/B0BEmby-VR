@@ -322,26 +322,8 @@ object DepthEngine {
                 Log.i(TAG, "深度模型就绪：${asset.substringAfterLast('/')} 输入 ${inW}x${inH}，" +
                     "输出 ${outW}x${outH}，$backendName")
                 VrNative.setDepthInputSize(inW, inH)
-                if (VrTuning.depthGlTest == 1) {
-                    // 一次装包把要对比的模型都跑一遍：4XVR 的三份 fp16（512 普通 / 512 gl / 256）都在 assets/models 下
-                    // 一次只测一份：每份都会建立一个 EGL 上下文且不销毁（见 native 注释），
-                    // 多份连跑会把显存/上下文堆死。用 depth_gl_model 指定要测的那份。
-                    val testAssets = listOf(
-                        if (VrTuning.depthGlModel.isNotEmpty()) "models/" + VrTuning.depthGlModel
-                        else "models/zipdepth_512x288_fp16.tflite"
-                    )
-                    Thread({
-                        for (testAsset in testAssets) {
-                            val text = try {
-                                val bytes = context.assets.open(testAsset).use { it.readBytes() }
-                                VrNative.nativeDepthGlSelfTest(bytes, 20)
-                            } catch (t: Throwable) {
-                                "自检异常：${t.message}"
-                            }
-                            Log.i(TAG, "显卡缓冲自检[${{testAsset.substringAfterLast('/')}}]：$text")
-                        }
-                    }, "b0b-depth-gl-selftest").start()
-                }
+                // 显卡缓冲自检已移到独立进程（DepthSelfTestActivity，:depthtest）：
+                // 在主进程另建 EGL 上下文会让渲染线程 SIGSEGV（2026-11-30 实机三次）。
             } catch (t: Throwable) {
                 Log.e(TAG, "深度模型加载失败：${t.message}")
                 ready = false
