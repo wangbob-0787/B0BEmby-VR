@@ -815,7 +815,8 @@ const char* kDepthQuadFs =
     "void main(){\n"
     // 目标纹理 v=0 是画面顶部；模型输出与输入画面都是"顶行在前"，所以这里不翻
     "  int sx = int(clamp(vUv.x, 0.0, 0.9999) * 512.0);\n"
-    "  int sy = int(clamp(vUv.y, 0.0, 0.9999) * 288.0);\n"
+    // 与 uploadDepthToTarget 完全一致：目标第 0 行取原始最后一行（翻一次）
+    "  int sy = 287 - int(clamp(vUv.y, 0.0, 0.9999) * 288.0);\n"
     "  int i = sy * 512 + sx;\n"
     "  float raw = d[i];\n"
     "  float dep = clamp((raw - uSpanLo) / max(uSpanHi - uSpanLo, 0.02), 0.0, 1.0);\n"
