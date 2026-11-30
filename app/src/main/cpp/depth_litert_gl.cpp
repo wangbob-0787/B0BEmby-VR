@@ -807,18 +807,21 @@ const char* kDepthQuadFs =
     "precision highp float;\n"
     "in vec2 vUv;\n"
     "layout(std430, binding=0) readonly buffer Src { float d[]; };\n"
+    "layout(std430, binding=1) readonly buffer Col { float c[]; };\n"
     "uniform int uInvert;\n"
     "uniform float uSpanLo;\n"
     "uniform float uSpanHi;\n"
     "out vec4 fragColor;\n"
     "void main(){\n"
+    // 目标纹理 v=0 是画面顶部；模型输出与输入画面都是"顶行在前"，所以这里不翻
     "  int sx = int(clamp(vUv.x, 0.0, 0.9999) * 512.0);\n"
-    "  int sy = int(clamp(1.0 - vUv.y, 0.0, 0.9999) * 288.0);\n"
-    "  float raw = d[sy * 512 + sx];\n"
+    "  int sy = int(clamp(vUv.y, 0.0, 0.9999) * 288.0);\n"
+    "  int i = sy * 512 + sx;\n"
+    "  float raw = d[i];\n"
     "  float dep = clamp((raw - uSpanLo) / max(uSpanHi - uSpanLo, 0.02), 0.0, 1.0);\n"
     "  if (uInvert != 0) dep = 1.0 - dep;\n"
-    "  fragColor = vec4(dep, dep, dep, dep);\n"   // 目标为单通道 R8 时只取 R
-
+    // RGB = 这一帧的低分辨率画面（上采样做颜色引导要用），A = 深度
+    "  fragColor = vec4(c[i * 3], c[i * 3 + 1], c[i * 3 + 2], dep);\n"
     "}\n";
 
 GLuint compileCompute(const char* src) {
@@ -952,6 +955,7 @@ extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH, int
   glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanLo"), gPipeSpanLo.load());
   glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanHi"), gPipeSpanHi.load());
   glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gPipeOutSsbo);
+  glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gPipeInSsbo);
   glBindVertexArray(gPipeDepthVao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   glBindVertexArray(0);

@@ -8191,45 +8191,26 @@ void pushRingFrame(VrContext &c, GLuint oesSrc) {
 /** 收下环里的深度结果（按帧序号落槽），并记下这一帧的迟到量 */
 void applyRingDepth(VrContext &c) {
     if (depthGlPipeMode() == 2) {
-        /* 新管线：模型输出在显存里，先读回 CPU，再复用老管道那套打包上传
-         * （RGB=这一帧的低分画面、A=深度、翻行、glTexSubImage2D）。
-         * 这样格式与上采样的读取方式天然配套，先保证画面正确。 */
-        /* 深度 40~60 毫秒才更新一次，每帧读回 590KB 纯属浪费（实测把帧率压到 18）。
-         * 只有推理产出新结果时才读回并上传。 */
+        /* 显存直写：深度 40~60 毫秒才更新一次，只有推理产出新结果时才写一次；
+         * 写入用"全屏四边形 + 片元着色器"，RGB=这一帧的低分画面（引导用）、A=深度。
+         * 行序：目标 v=0 是顶部，模型输出与输入画面都是顶行在前，所以这里不翻。 */
         static int lastSeq = -1;
         const int seqNow = depthGlPipeOutSeq();
         if (seqNow == lastSeq) return;
         lastSeq = seqNow;
-        static std::vector<float> raw(512 * 288);
-        static std::vector<unsigned char> depth8(512 * 288);
-        /* 归一化区间：先用实测固定值（模型输出只落在 0.05~0.10），自适应以后再上 */
-        constexpr float SPAN_LO = 0.05f;
-        constexpr float SPAN_HI = 0.10f;
-        const int got = depthGlPipeReadOutput(raw.data(), (int) raw.size());
-        if (got <= 0) return;
-        /* 模型输出是"顶行在前"；uploadDepthToTarget 期待"第 0 行=画面底部"并在内部翻一次，
-         * 所以这里先翻回底部在前，避免两次翻转造成整幅上下颠倒（实测过一次）。 */
-        for (int y = 0; y < 288; y++) {
-            const int sy = 287 - y;
-            for (int x = 0; x < 512; x++) {
-                const size_t src = (size_t) sy * 512 + x;
-                float v = (raw[src] - SPAN_LO) / (SPAN_HI - SPAN_LO);
-                v = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
-                depth8[(size_t) y * 512 + x] = (unsigned char) (v * 255.f + 0.5f);
-            }
-        }
-        /* 按帧号精确落槽：深度必须贴住它自己那一帧 */
+        if (!depthGlPipeGlEnsure()) return;
         const long long want = gPipeGrabSeq.load();
         for (RingSlot &s2 : c.ringSlots) {
             if (!s2.hasFrame || s2.seq != want) continue;
-            if (!uploadDepthToTarget(s2.depth, depth8, 512, 288, s2.lowColor)) continue;
+            if (s2.depth.tex == 0 && !ensureTarget(s2.depth, 512, 288, GL_RGBA8, true)) return;
+            depthGlPipeDepthToTexture(s2.depth.tex, s2.depth.w, s2.depth.h, gDepthInvert.load());
             s2.depthReady = true;
             s2.depthMs = (long long) nowMs();
             c.ringLateMs.push_back((float) (s2.depthMs - s2.tsMs));
             if (c.ringLateMs.size() > 64) c.ringLateMs.erase(c.ringLateMs.begin());
             static int pipeLog = 0;
             if (++pipeLog % 60 == 0) {
-                LOGI_RAW("新管线：深度已写入槽 %lld（%dx%d），刷新 %d 次",
+                LOGI_RAW("新管线(直写)：深度已写入槽 %lld（%dx%d），刷新 %d 次",
                          (long long) s2.seq, s2.depth.w, s2.depth.h, pipeLog);
             }
             break;
