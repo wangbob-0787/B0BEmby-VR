@@ -8197,7 +8197,9 @@ void applyRingDepth(VrContext &c) {
             /* 新管线不再经过 Kotlin 回传，环槽的深度纹理没人建 —— 只在没有时建一次。
              * 不能每帧按 512×288 重建：上采样那一步会把它改成它需要的尺寸，
              * 两边来回重建会让内容错乱（实测灰度为三条重复的亮带）。 */
-            if (newest->depth.tex == 0 && !ensureTarget(newest->depth, 512, 288, GL_RGBA8, true)) return;
+            /* 与老管道一致的格式：深度图是单通道 R8。写成四通道时显示侧按单通道读，
+             * 每四个像素才读到一个，横向拉成条状（实测表现为百叶窗）。 */
+            if (newest->depth.tex == 0 && !ensureTarget(newest->depth, 512, 288, GL_R8, true)) return;
             depthGlPipeDepthToTexture(newest->depth.tex, newest->depth.w, newest->depth.h, gDepthInvert.load());
             {
                 /* 每 120 帧读回一个像素，确认深度真的落进纹理（不是全 0） */
