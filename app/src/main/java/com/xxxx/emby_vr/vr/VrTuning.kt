@@ -1154,6 +1154,7 @@ object VrTuning {
         }
         raw["depth_model"]?.toIntOrNull()?.let {
             depthModel = when (it) {
+                2 -> 2
                 0 -> 0
                 1 -> 1
                 else -> -1
@@ -1161,6 +1162,7 @@ object VrTuning {
             applied += "深度模型 " + when (depthModel) {
                 0 -> "256 int8"
                 1 -> "512 fp16"
+                2 -> "512 gl（4XVR 同款）"
                 else -> "自动"
             }
         }
