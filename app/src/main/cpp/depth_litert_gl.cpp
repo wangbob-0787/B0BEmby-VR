@@ -988,6 +988,14 @@ extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH, int
   if (blendOn) glDisable(GL_BLEND);
   if (depthOn) glDisable(GL_DEPTH_TEST);
   if (cullOn) glDisable(GL_CULL_FACE);
+  /* 这两项同样会"限制写入区域"：模板测试会挡掉一部分像素，颜色写掩码若被前面的 pass
+   * 关掉部分通道，glClear 与绘制就只作用在一部分上，其余保留旧内容 → 表现为横条。
+   * 渲染循环里 2026-10-09 已为同一原因显式清零过这几项，这里同样必须自己清。 */
+  const GLboolean stencilOn = glIsEnabled(GL_STENCIL_TEST);
+  GLboolean mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+  glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+  if (stencilOn) glDisable(GL_STENCIL_TEST);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glUseProgram(gPipeDepthProg);
   glUniform1i(glGetUniformLocation(gPipeDepthProg, "uInvert"), invert);
   glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanLo"), gPipeSpanLo.load());
@@ -1006,6 +1014,8 @@ extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH, int
   if (cullOn) glEnable(GL_CULL_FACE);
   if (blendOn) glEnable(GL_BLEND);
   if (scissorOn) glEnable(GL_SCISSOR_TEST);
+  if (stencilOn) glEnable(GL_STENCIL_TEST);
+  glColorMask(mask[0], mask[1], mask[2], mask[3]);
   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint) prevFbo);
   glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
 }
