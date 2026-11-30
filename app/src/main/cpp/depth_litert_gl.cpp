@@ -771,6 +771,9 @@ GLuint gPipeScaleProg = 0;
 GLuint gPipeDepthProg = 0;
 GLuint gPipeInSsbo = 0;
 GLuint gPipeOutSsbo = 0;
+GLuint gPipeDepthVao = 0;
+GLuint gPipeDepthVbo = 0;
+GLuint gPipeDepthFbo = 0;
 bool gPipeGlReady = false;
 
 const char* kScaleShader =
@@ -788,26 +791,31 @@ const char* kScaleShader =
     "  v[i] = c.r; v[i+1] = c.g; v[i+2] = c.b;\n"
     "}\n";
 
-const char* kDepthShader =
+const char* kDepthQuadVs =
     "#version 310 es\n"
-    "layout(local_size_x=16, local_size_y=16) in;\n"
+    "layout(location=0) in vec2 aPos;\n"
+    "out vec2 vUv;\n"
+    "void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+
+/* 深度写纹理走"全屏四边形 + 片元着色器"，不用 compute 的 image 写入：
+ * Adreno 上 rgba8 的读写图像不被支持，写了也编译不过（2026-11-30 实测报错
+ * unsupported format on read/write image）。片元着色器读 SSBO 是通用路径。 */
+const char* kDepthQuadFs =
+    "#version 310 es\n"
+    "precision highp float;\n"
+    "in vec2 vUv;\n"
     "layout(std430, binding=0) readonly buffer Src { float d[]; };\n"
-    "layout(rgba8, binding=1) uniform highp image2D uDst;\n"
     "uniform int uInvert;\n"
     "uniform float uSpanLo;\n"
     "uniform float uSpanHi;\n"
+    "out vec4 fragColor;\n"
     "void main(){\n"
-    "  ivec2 sz = imageSize(uDst);\n"   // 目标尺寸问纹理本身，不依赖 uniform 传参
-    "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
-    "  if (p.x >= sz.x || p.y >= sz.y) return;\n"
-    "  vec2 uv = (vec2(p) + vec2(0.5)) / vec2(sz);\n"
-    "  int sx = int(uv.x * 512.0);\n"
-    // 与 uploadDepthFloatToTarget 一致：翻行（2026-11-26 定案）+ 按 depth_invert 取反
-    "  int sy = int((1.0 - uv.y) * 288.0);\n"
+    "  int sx = int(clamp(vUv.x, 0.0, 0.9999) * 512.0);\n"
+    "  int sy = int(clamp(1.0 - vUv.y, 0.0, 0.9999) * 288.0);\n"
     "  float raw = d[sy * 512 + sx];\n"
     "  float dep = clamp((raw - uSpanLo) / max(uSpanHi - uSpanLo, 0.02), 0.0, 1.0);\n"
     "  if (uInvert != 0) dep = 1.0 - dep;\n"
-    "  imageStore(uDst, p, vec4(0.5, 0.5, 0.5, dep));\n"
+    "  fragColor = vec4(0.5, 0.5, 0.5, dep);\n"
     "}\n";
 
 GLuint compileCompute(const char* src) {
@@ -839,13 +847,62 @@ GLuint compileCompute(const char* src) {
   return prog;
 }
 
+GLuint compileQuadProgram(const char* vsSrc, const char* fsSrc) {
+  auto make = [](GLenum type, const char* src) -> GLuint {
+    GLuint sh = glCreateShader(type);
+    glShaderSource(sh, 1, &src, nullptr);
+    glCompileShader(sh);
+    GLint ok = 0;
+    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+      char log[512];
+      glGetShaderInfoLog(sh, sizeof(log), nullptr, log);
+      LOGE("S3 着色器编译失败：%s", log);
+      glDeleteShader(sh);
+      return 0;
+    }
+    return sh;
+  };
+  GLuint vs = make(GL_VERTEX_SHADER, vsSrc);
+  GLuint fs = make(GL_FRAGMENT_SHADER, fsSrc);
+  if (vs == 0 || fs == 0) return 0;
+  GLuint prog = glCreateProgram();
+  glAttachShader(prog, vs);
+  glAttachShader(prog, fs);
+  glLinkProgram(prog);
+  GLint ok = 0;
+  glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+  glDeleteShader(vs);
+  glDeleteShader(fs);
+  if (!ok) {
+    char log[512];
+    glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
+    LOGE("S3 着色器链接失败：%s", log);
+    glDeleteProgram(prog);
+    return 0;
+  }
+  return prog;
+}
+
 }  // namespace
 
-/** 渲染线程：建两个 compute 程序与两块 SSBO（与推理线程共享） */
+/** 渲染线程：建两个程序与两块 SSBO（与推理线程共享） */
 extern "C" bool depthGlPipeGlEnsure() {
   if (gPipeGlReady) return true;
   gPipeScaleProg = compileCompute(kScaleShader);
-  gPipeDepthProg = compileCompute(kDepthShader);
+  gPipeDepthProg = compileQuadProgram(kDepthQuadVs, kDepthQuadFs);
+  if (gPipeDepthProg != 0) {
+    glGenVertexArrays(1, &gPipeDepthVao);
+    glGenBuffers(1, &gPipeDepthVbo);
+    glBindVertexArray(gPipeDepthVao);
+    glBindBuffer(GL_ARRAY_BUFFER, gPipeDepthVbo);
+    const float quad[8] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f};
+    glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glBindVertexArray(0);
+    glGenFramebuffers(1, &gPipeDepthFbo);
+  }
   if (gPipeScaleProg == 0 || gPipeDepthProg == 0) return false;
   glGenBuffers(1, &gPipeInSsbo);
   glBindBuffer(GL_SHADER_STORAGE_BUFFER, gPipeInSsbo);
@@ -879,15 +936,24 @@ extern "C" void depthGlPipeScaleFrame(GLuint srcTex) {
 /** 渲染线程：把模型输出 SSBO 写成深度纹理（RGBA8，A 通道存深度） */
 extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH, int invert) {
   if (!gPipeGlReady || dstTex == 0 || dstW <= 0 || dstH <= 0) return;
+  if (gPipeDepthProg == 0 || gPipeDepthFbo == 0) return;
+  GLint prevFbo = 0;
+  GLint prevViewport[4] = {0, 0, 0, 0};
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+  glGetIntegerv(GL_VIEWPORT, prevViewport);
+  glBindFramebuffer(GL_FRAMEBUFFER, gPipeDepthFbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dstTex, 0);
+  glViewport(0, 0, dstW, dstH);
   glUseProgram(gPipeDepthProg);
-  glBindImageTexture(1, dstTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
-  glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gPipeOutSsbo);
   glUniform1i(glGetUniformLocation(gPipeDepthProg, "uInvert"), invert);
   glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanLo"), gPipeSpanLo.load());
   glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanHi"), gPipeSpanHi.load());
-  glDispatchCompute((dstW + 15) / 16, (dstH + 15) / 16, 1);
-  glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-  glUseProgram(0);
+  glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gPipeOutSsbo);
+  glBindVertexArray(gPipeDepthVao);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  glBindVertexArray(0);
+  glBindFramebuffer(GL_FRAMEBUFFER, (GLuint) prevFbo);
+  glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
 }
 
 /** 供推理线程取两块 SSBO 的 id（跨上下文共享对象） */
