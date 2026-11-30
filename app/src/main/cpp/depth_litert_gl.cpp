@@ -951,6 +951,16 @@ extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH, int
   glBindFramebuffer(GL_FRAMEBUFFER, gPipeDepthFbo);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dstTex, 0);
   glViewport(0, 0, dstW, dstH);
+  /* 绘制会继承渲染循环里开着的状态，上传不会。裁剪框/混合/深度测试任一开着都会让
+   * 只有部分区域被写进去，其余保留旧内容 —— 表现出来就是一条条的"。画完恢复。 */
+  const GLboolean scissorOn = glIsEnabled(GL_SCISSOR_TEST);
+  const GLboolean blendOn = glIsEnabled(GL_BLEND);
+  const GLboolean depthOn = glIsEnabled(GL_DEPTH_TEST);
+  const GLboolean cullOn = glIsEnabled(GL_CULL_FACE);
+  if (scissorOn) glDisable(GL_SCISSOR_TEST);
+  if (blendOn) glDisable(GL_BLEND);
+  if (depthOn) glDisable(GL_DEPTH_TEST);
+  if (cullOn) glDisable(GL_CULL_FACE);
   glUseProgram(gPipeDepthProg);
   glUniform1i(glGetUniformLocation(gPipeDepthProg, "uInvert"), invert);
   glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanLo"), gPipeSpanLo.load());
@@ -960,6 +970,10 @@ extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH, int
   glBindVertexArray(gPipeDepthVao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   glBindVertexArray(0);
+  if (depthOn) glEnable(GL_DEPTH_TEST);
+  if (cullOn) glEnable(GL_CULL_FACE);
+  if (blendOn) glEnable(GL_BLEND);
+  if (scissorOn) glEnable(GL_SCISSOR_TEST);
   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint) prevFbo);
   glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
 }
