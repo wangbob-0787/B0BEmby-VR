@@ -830,12 +830,20 @@ const char* kDepthQuadFs =
     "uniform int uInvert;\n"
     "uniform float uSpanLo;\n"
     "uniform float uSpanHi;\n"
+    // 源（模型输出/画面缓冲）固定 512x288；目标画布尺寸由 uniform 给，不能写死
+    "uniform int uDstW;\n"
+    "uniform int uDstH;\n"
     "out vec4 fragColor;\n"
     "void main(){\n"
     // 目标纹理 v=0 是画面顶部；模型输出与输入画面都是"顶行在前"，所以这里不翻
-    "  int sx = int(clamp(vUv.x, 0.0, 0.9999) * 512.0);\n"
-    // 与 uploadDepthToTarget 完全一致：目标第 0 行取原始最后一行（翻一次）
-    "  int sy = 287 - int(clamp(vUv.y, 0.0, 0.9999) * 288.0);\n"
+    // 目标画布上这一像素的整数坐标
+    "  int dx = int(clamp(vUv.x, 0.0, 0.9999) * float(uDstW));\n"
+    "  int dy = int(clamp(vUv.y, 0.0, 0.9999) * float(uDstH));\n"
+    // 映射回 512x288 的源坐标；目标第 0 行取源的最后一行（与上传的翻行一致）
+    "  int sx = int(float(dx) * 512.0 / float(uDstW));\n"
+    "  int sy = 287 - int(float(dy) * 288.0 / float(uDstH));\n"
+    "  sx = clamp(sx, 0, 511);\n"
+    "  sy = clamp(sy, 0, 287);\n"
     "  int i = sy * 512 + sx;\n"
     "  float raw = d[i];\n"
     "  float dep = clamp((raw - uSpanLo) / max(uSpanHi - uSpanLo, 0.02), 0.0, 1.0);\n"
@@ -984,6 +992,8 @@ extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH, int
   glUniform1i(glGetUniformLocation(gPipeDepthProg, "uInvert"), invert);
   glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanLo"), gPipeSpanLo.load());
   glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanHi"), gPipeSpanHi.load());
+  glUniform1i(glGetUniformLocation(gPipeDepthProg, "uDstW"), dstW);
+  glUniform1i(glGetUniformLocation(gPipeDepthProg, "uDstH"), dstH);
   glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gPipeOutSsbo);
   glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gPipeInSsbo);
   /* 先清空：绘制若因任何状态只覆盖一部分，未覆盖处就不会残留旧内容叠在上面 */
