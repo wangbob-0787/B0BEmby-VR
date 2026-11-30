@@ -1173,7 +1173,17 @@ extern "C" bool depthGlPipeNormEnsure() {
 /** 渲染线程：把原始深度归一化写进 dstTex（R32F）；prevTex 用于时间平滑，可传 0 */
 extern "C" void depthGlPipeNormDepth(GLuint dstTex, GLuint prevTex, float lo, float hi, float smooth,
                                     int invert, int first) {
-  if (dstTex == 0 || !depthGlPipeNormEnsure()) return;
+  static int calls = 0;
+  if (++calls % 60 == 1) {
+    LOGE("归一化：第 %d 次调用 tex=%u lo=%.3f hi=%.3f smooth=%.2f first=%d prog=%u", calls,
+         (unsigned) dstTex, lo, hi, smooth, first, (unsigned) gNormProg);
+  }
+  if (dstTex == 0 || !depthGlPipeNormEnsure()) {
+    static int fails = 0;
+    if (++fails % 60 == 1) LOGE("归一化：第 %d 次失败（tex=%u，程序=%u）", fails, (unsigned) dstTex,
+                                (unsigned) gNormProg);
+    return;
+  }
   glUseProgram(gNormProg);
   glBindImageTexture(0, prevTex != 0 ? prevTex : dstTex, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
   glBindImageTexture(1, dstTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
