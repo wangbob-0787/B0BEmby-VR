@@ -41,6 +41,10 @@
  * 因此：GLES3/gl3.h（它自己引 gl2.h）→ GLES2/gl2ext.h → openxr 头。
  */
 #include <EGL/egl.h>
+
+// 深度零拷贝 S1：渲染上下文内的 LiteRT 环境（实现在 depth_litert_gl.cpp）
+extern "C" bool depthGlPipeWarmupIfPending();
+extern "C" void depthGlPipeTick();
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -4267,6 +4271,8 @@ bool initEgl(VrContext &c) {
         LOGE("eglMakeCurrent 失败");
         return false;
     }
+    /* S1：若 Kotlin 侧已准备好模型，就在这个上下文里把 LiteRT 环境建起来（同源，不另起上下文） */
+    depthGlPipeWarmupIfPending();
     return true;
 }
 
@@ -10316,6 +10322,15 @@ void frameLoop(VrContext &c) {
         fei.layerCount = layerCount;
         fei.layers = layerCount > 0 ? layerPtrs : nullptr;
         const XrResult endRes = api.EndFrame(c.session, &fei);
+        /* S1：每 60 帧用空缓冲跑一次，确认同上下文下能稳定推理并给耗时 */
+        {
+            static int frameTick = 0;
+            if (++frameTick % 60 == 0) {
+                /* 模型可能在播放开始后才由 Kotlin 交过来，这里每 60 帧再看一眼待加载标记 */
+                depthGlPipeWarmupIfPending();
+                depthGlPipeTick();
+            }
+        }
 
         /*
          * 自适应分辨率（2026-10-14）：把当前渲染分辨率与偏好交给运行时，运行时回一份

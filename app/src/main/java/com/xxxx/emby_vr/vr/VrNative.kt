@@ -32,6 +32,9 @@ object VrNative {
      */
     external fun nativeDepthGlSelfTest(modelBytes: ByteArray, iterations: Int): String
 
+    /** S1：把模型交给渲染线程，在渲染自己的显卡上下文里建常驻推理环境（不另起上下文） */
+    external fun nativeDepthGlWarmup(modelBytes: ByteArray)
+
     private external fun nativeStartVr(activity: android.app.Activity): Boolean
 
     private external fun nativeStopVr()

@@ -19,6 +19,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl31.h>  // SSBO（GL_SHADER_STORAGE_BUFFER）是 ES 3.1 才有；ES 3.0 头里没有
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -369,4 +370,149 @@ Java_com_xxxx_emby_1vr_vr_VrNative_nativeDepthGlSelfTest(JNIEnv* env, jobject /*
   gLastResult = out;
   LOGI("%s", out);
   return env->NewStringUTF(out);
+}
+
+// ============================================================================
+// S1：在渲染线程自己的 EGL 上下文里常驻一套 LiteRT 环境。
+//
+// 为什么单独一段：自检那套是独立上下文，跑完就崩渲染线程（2026-11-30 三次 SIGSEGV）。
+// 这里改成"就在渲染上下文里建、在里面跑"，不另起上下文；先用空缓冲验证稳定性与耗时，
+// 通过后再把画面零拷贝接进输入（施工图 S2）。
+// ============================================================================
+namespace {
+
+std::vector<uint8_t> gPipeModel;      // 待加载模型（Kotlin 传入）
+std::atomic<bool> gPipePending{false};
+LiteRtEnvironment gPipeEnv = nullptr;
+LiteRtCompiledModel gPipeCompiled = nullptr;
+LiteRtTensorBuffer gPipeIn = nullptr;
+LiteRtTensorBuffer gPipeOut = nullptr;
+GLuint gPipeInBo = 0;
+GLuint gPipeOutBo = 0;
+std::atomic<int> gPipeFrames{0};
+
+}  // namespace
+
+extern "C" void depthGlPipePrepare(const void* data, size_t size) {
+  if (data == nullptr || size == 0) return;
+  gPipeModel.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
+  gPipePending.store(true);
+}
+
+// 由渲染线程在 EGL 上下文当前时调用；返回 true 表示环境已就绪。
+extern "C" bool depthGlPipeWarmupIfPending() {
+  if (!gPipePending.load()) return gPipeCompiled != nullptr;
+  gPipePending.store(false);
+
+  LiteRtApi api;
+  if (!loadApi(api)) {
+    LOGE("S1：LiteRT 库加载失败");
+    return false;
+  }
+
+  EGLDisplay dpy = eglGetCurrentDisplay();
+  EGLContext ctx = eglGetCurrentContext();
+  if (dpy == EGL_NO_DISPLAY || ctx == EGL_NO_CONTEXT) {
+    LOGE("S1：当前线程没有 EGL 上下文，跳过");
+    return false;
+  }
+
+  LiteRtEnvOptionAbi envOpts[2] = {};
+  envOpts[0].tag = 6;
+  envOpts[0].value.value.ptr = reinterpret_cast<void*>(dpy);
+  envOpts[1].tag = 7;
+  envOpts[1].value.value.ptr = reinterpret_cast<void*>(ctx);
+  if (api.createEnvironment(2, envOpts, &gPipeEnv) != kLiteRtSuccess) {
+    LOGE("S1：环境创建失败");
+    return false;
+  }
+  bool interop = false;
+  api.supportsClGlInterop(gPipeEnv, &interop);
+
+  LiteRtOptions options = nullptr;
+  api.createOptions(&options);
+  api.setHwAccelerators(options, kLiteRtHwAccelGpu);
+  LiteRtModel model = nullptr;
+  api.createModelFromBuffer(gPipeEnv, gPipeModel.data(), gPipeModel.size(), &model);
+  if (api.createCompiledModel(gPipeEnv, model, options, &gPipeCompiled) != kLiteRtSuccess) {
+    LOGE("S1：模型编译失败");
+    return false;
+  }
+  api.destroyModel(model);
+  api.destroyOptions(options);
+  bool fully = false;
+  api.isNonCpuFullyAccelerated(gPipeCompiled, &fully);
+
+  LiteRtTensorBufferRequirements inReqs = nullptr, outReqs = nullptr;
+  if (api.getInputBufferRequirements(gPipeCompiled, 0, 0, &inReqs) != kLiteRtSuccess ||
+      api.getOutputBufferRequirements(gPipeCompiled, 0, 0, &outReqs) != kLiteRtSuccess) {
+    LOGE("S1：取缓冲需求失败");
+    return false;
+  }
+  size_t inBytes = 0, outBytes = 0;
+  api.getRequirementsBufferSize(inReqs, &inBytes);
+  api.getRequirementsBufferSize(outReqs, &outBytes);
+
+  LiteRtSignature sig = nullptr;
+  LiteRtTensor inTensor = nullptr, outTensor = nullptr;
+  LiteRtRankedTensorTypeAbi inType{}, outType{};
+  LiteRtModel model2 = nullptr;
+  api.createModelFromBuffer(gPipeEnv, gPipeModel.data(), gPipeModel.size(), &model2);
+  api.getModelSignature(model2, 0, &sig);
+  api.getSignatureInputTensor(sig, 0, &inTensor);
+  api.getRankedTensorType(inTensor, &inType);
+  api.getSignatureOutputTensor(sig, 0, &outTensor);
+  api.getRankedTensorType(outTensor, &outType);
+  api.destroyModel(model2);
+
+  glGenBuffers(1, &gPipeInBo);
+  glBindBuffer(GL_SHADER_STORAGE_BUFFER, gPipeInBo);
+  glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(inBytes), nullptr, GL_DYNAMIC_DRAW);
+  glGenBuffers(1, &gPipeOutBo);
+  glBindBuffer(GL_SHADER_STORAGE_BUFFER, gPipeOutBo);
+  glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(outBytes), nullptr, GL_DYNAMIC_DRAW);
+  glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+  if (api.createTensorBufferFromGlBuffer(gPipeEnv, &inType, GL_SHADER_STORAGE_BUFFER, gPipeInBo, inBytes, 0,
+                                         nullptr, &gPipeIn) != kLiteRtSuccess ||
+      api.createTensorBufferFromGlBuffer(gPipeEnv, &outType, GL_SHADER_STORAGE_BUFFER, gPipeOutBo, outBytes, 0,
+                                         nullptr, &gPipeOut) != kLiteRtSuccess) {
+    LOGE("S1：GL 缓冲绑定失败（interop=%d）", interop ? 1 : 0);
+    return false;
+  }
+  LOGI("S1 就绪：interop=%d 全速加速=%d 输入 %zu B 输出 %zu B（渲染线程上下文）", interop ? 1 : 0, fully ? 1 : 0,
+       inBytes, outBytes);
+  return true;
+}
+
+// 渲染线程每 N 帧调一次：跑一次推理并打耗时（暂不接画面，输入是空缓冲）。
+extern "C" void depthGlPipeTick() {
+  static LiteRtApi api;
+  static bool apiLoaded = false;
+  if (!apiLoaded) {
+    if (!loadApi(api)) return;
+    apiLoaded = true;
+  }
+  if (gPipeCompiled == nullptr || gPipeIn == nullptr || gPipeOut == nullptr) return;
+  const auto t0 = std::chrono::steady_clock::now();
+  LiteRtTensorBuffer ins[1] = {gPipeIn};
+  LiteRtTensorBuffer outs[1] = {gPipeOut};
+  const int st = api.run(gPipeCompiled, 0, 1, ins, 1, outs);
+  const auto t1 = std::chrono::steady_clock::now();
+  const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  const int n = gPipeFrames.fetch_add(1) + 1;
+  if (n % 20 == 0) {
+    LOGI("S1 计时：第 %d 次 %.1f ms（返回 %d）", n, ms, st);
+  }
+}
+
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_xxxx_emby_1vr_vr_VrNative_nativeDepthGlWarmup(JNIEnv* env, jobject /*thiz*/, jbyteArray modelBytes) {
+  if (modelBytes == nullptr) return;
+  const jsize len = env->GetArrayLength(modelBytes);
+  std::vector<uint8_t> tmp(static_cast<size_t>(len));
+  env->GetByteArrayRegion(modelBytes, 0, len, reinterpret_cast<jbyte*>(tmp.data()));
+  depthGlPipePrepare(tmp.data(), tmp.size());
+  LOGI("S1：模型已交给渲染线程（%d B）", (int) len);
 }

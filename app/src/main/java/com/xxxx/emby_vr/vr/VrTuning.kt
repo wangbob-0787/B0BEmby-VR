@@ -630,6 +630,9 @@ object VrTuning {
     /** 显卡缓冲零拷贝推理自检开关（depth_gl_test）：1 = 模型初始化后跑一次并打日志 */
     var depthGlTest: Int = 0
 
+    /** 零拷贝管线开关（depth_gl_pipe）：1 = 在渲染上下文里常驻 LiteRT 环境（S1 验证用） */
+    var depthGlPipe: Int = 0
+
     /** 自检专用模型（depth_gl_model）：空 = 用当前播放模型；填文件名则从 assets/models/ 取 */
     var depthGlModel: String = ""
 
@@ -1463,6 +1466,10 @@ object VrTuning {
                 it >= 2 -> "2（采样 1/4）"
                 else -> "关（原样）"
             }
+        }
+        raw["depth_gl_pipe"]?.toIntOrNull()?.let {
+            depthGlPipe = if (it != 0) 1 else 0
+            applied += "零拷贝管线 $depthGlPipe"
         }
         raw["depth_gl_model"]?.trim()?.let {
             depthGlModel = it

@@ -327,6 +327,15 @@ object DepthEngine {
                 VrNative.setDepthInputSize(inW, inH)
                 // 显卡缓冲自检已移到独立进程（DepthSelfTestActivity，:depthtest）：
                 // 在主进程另建 EGL 上下文会让渲染线程 SIGSEGV（2026-11-30 实机三次）。
+                // S1：零拷贝管线预热——把模型交给渲染线程，由它在自己的上下文里建环境。
+                if (VrTuning.depthGlPipe == 1 && VrNative.loaded) {
+                    try {
+                        val bytes = context.assets.open(asset).use { it.readBytes() }
+                        VrNative.nativeDepthGlWarmup(bytes)
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "S1 预热失败：${e.message}")
+                    }
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "深度模型加载失败：${t.message}")
                 ready = false
