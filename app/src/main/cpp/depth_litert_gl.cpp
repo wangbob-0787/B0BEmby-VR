@@ -530,10 +530,13 @@ namespace {
 std::atomic<bool> gSharedStartRequested{false};
 std::atomic<bool> gSharedReady{false};
 std::atomic<int> gFramePending{0};   // 渲染线程置，推理线程消费：有新画面才算一次
+std::atomic<float> gPipeSpanLo{0.f};   // 模型输出 2% 分位
+std::atomic<float> gPipeSpanHi{1.f};   // 模型输出 98% 分位
 std::atomic<int> gSharedFrames{0};
 
 /* 前置声明：定义在文件末尾（S2/S3 那一节），这里先用 */
 extern "C" void depthGlPipeBuffers(unsigned int* inBo, unsigned int* outBo);
+extern "C" void depthGlPipeSetSpan(float lo, float hi);
 
 void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
   if (!eglMakeCurrent(dpy, surf, surf, ctx)) {
@@ -613,6 +616,10 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
        fully ? 1 : 0, inBytes, outBytes);
   gSharedReady.store(true);
 
+  /* 输出值域统计：模型给的是未拉伸的原始值（实测只落在 0.05~0.10），
+   * 直接显示几乎全黑，所以要按 2%/98% 分位拉满（与老路 DepthEngine 的处理一致）。 */
+  std::vector<float> outHost((size_t) (kPipeInW * kPipeInH));
+
   LiteRtTensorBuffer ins[1] = {inBuf};
   LiteRtTensorBuffer outs[1] = {outBuf};
   double sum = 0.0;
@@ -631,6 +638,39 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
     if (n % 20 == 0) {
       LOGI("S1b 计时：第 %d 次 本次 %.1f ms 最近 20 次均值 %.1f ms（返回 %d）", n, ms, sum / 20.0, st);
       sum = 0.0;
+      /* 每 20 次刷新一次值域（2%/98% 分位） */
+      if (outHost.size() == (size_t) (kPipeInW * kPipeInH)) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, outBo);
+        if (void* map = glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0,
+                                         (GLsizeiptr) (outHost.size() * sizeof(float)), GL_MAP_READ_BIT)) {
+          memcpy(outHost.data(), map, outHost.size() * sizeof(float));
+          glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+        }
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        constexpr int kBuckets = 512;
+        int hist[kBuckets] = {0};
+        int counted = 0;
+        for (float v : outHost) {
+          if (!(v >= 0.f) || v > 1.f) continue;   // 非有限值/越界不计
+          int b = (int) (v * (kBuckets - 1));
+          if (b < 0) b = 0;
+          if (b >= kBuckets) b = kBuckets - 1;
+          hist[b]++;
+          counted++;
+        }
+        if (counted > 1000) {
+          const int loN = counted * 2 / 100;
+          const int hiN = counted * 98 / 100;
+          int acc = 0, loBucket = 0, hiBucket = kBuckets - 1;
+          for (int b = 0; b < kBuckets; b++) { acc += hist[b]; if (acc >= loN) { loBucket = b; break; } }
+          acc = 0;
+          for (int b = 0; b < kBuckets; b++) { acc += hist[b]; if (acc >= hiN) { hiBucket = b; break; } }
+          float lo = (float) loBucket / (kBuckets - 1);
+          float hi = (float) hiBucket / (kBuckets - 1);
+          if (hi - lo < 0.02f) hi = lo + 0.02f;
+          depthGlPipeSetSpan(lo, hi);
+        }
+      }
       /* 探针：把输出 SSBO 的前 4096 个 float 读回来，确认模型真的写进了这块缓冲 */
       {
         /* 先等这一轮算完：跨上下文写 GL 缓冲，不等就读会读到旧值（全零） */
@@ -756,6 +796,8 @@ const char* kDepthShader =
     "layout(rgba8, binding=1) writeonly uniform highp image2D uDst;\n"
     "uniform ivec2 uDstSize;\n"
     "uniform int uInvert;\n"
+    "uniform float uSpanLo;\n"
+    "uniform float uSpanHi;\n"
     "void main(){\n"
     "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
     "  if (p.x >= uDstSize.x || p.y >= uDstSize.y) return;\n"
@@ -763,7 +805,8 @@ const char* kDepthShader =
     "  int sx = int(uv.x * 512.0);\n"
     // 与 uploadDepthFloatToTarget 一致：翻行（2026-11-26 定案）+ 按 depth_invert 取反
     "  int sy = int((1.0 - uv.y) * 288.0);\n"
-    "  float dep = clamp(d[sy * 512 + sx], 0.0, 1.0);\n"
+    "  float raw = d[sy * 512 + sx];\n"
+    "  float dep = clamp((raw - uSpanLo) / max(uSpanHi - uSpanLo, 0.02), 0.0, 1.0);\n"
     "  if (uInvert != 0) dep = 1.0 - dep;\n"
     "  imageStore(uDst, p, vec4(0.5, 0.5, 0.5, dep));\n"
     "}\n";
@@ -842,6 +885,8 @@ extern "C" void depthGlPipeDepthToTexture(GLuint dstTex, int dstW, int dstH, int
   glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gPipeOutSsbo);
   glUniform2i(glGetUniformLocation(gPipeDepthProg, "uDstSize"), dstW, dstH);
   glUniform1i(glGetUniformLocation(gPipeDepthProg, "uInvert"), invert);
+  glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanLo"), gPipeSpanLo.load());
+  glUniform1f(glGetUniformLocation(gPipeDepthProg, "uSpanHi"), gPipeSpanHi.load());
   glDispatchCompute((dstW + 15) / 16, (dstH + 15) / 16, 1);
   glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
   glUseProgram(0);
@@ -858,6 +903,11 @@ extern "C" void depthGlPipeBuffers(unsigned int* inBo, unsigned int* outBo) {
 
 namespace {
 std::atomic<int> gPipeMode{0};
+}
+
+extern "C" void depthGlPipeSetSpan(float lo, float hi) {
+  gPipeSpanLo.store(lo);
+  gPipeSpanHi.store(hi);
 }
 
 extern "C" void depthGlPipeSetMode(int mode) { gPipeMode.store(mode); }
