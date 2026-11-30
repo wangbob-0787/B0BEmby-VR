@@ -51,6 +51,7 @@ extern "C" void depthGlPipeScaleFrame(unsigned int srcTex);
 extern "C" void depthGlPipeDepthToTexture(unsigned int dstTex, int dstW, int dstH, int invert);
 extern "C" int depthGlPipeMode();
 extern "C" void depthGlPipeNotifyFrame();
+extern "C" void depthGlPipeProbeDepthTexture(unsigned int tex, int w, int h);
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -8185,21 +8186,31 @@ void pushRingFrame(VrContext &c, GLuint oesSrc) {
 /** 收下环里的深度结果（按帧序号落槽），并记下这一帧的迟到量 */
 void applyRingDepth(VrContext &c) {
     if (depthGlPipeMode() == 2) {
-        /* 新管线（S2/S3）：深度已经在显卡上算完、存在输出 SSBO；
-         * 这里把它落进"最新一帧还没有深度"的槽，语义与老路径"环满时沿用旧深度"一致。 */
+        /* 新管线（S2/S3）：深度在显卡上算完、存在输出 SSBO。
+         * 取"最新推入的那一槽"每帧刷新 —— 早先按"还没有深度"挑槽，槽全刷过一遍后就再也不写了。 */
         RingSlot *newest = nullptr;
         for (RingSlot &s : c.ringSlots) {
-            if (!s.hasFrame || s.depthReady) continue;
+            if (!s.hasFrame) continue;
             if (newest == nullptr || s.tsMs > newest->tsMs) newest = &s;
         }
         if (newest != nullptr) {
             /* 新管线不再经过 Kotlin 回传，环槽的深度纹理没人建 —— 这里按模型输出尺寸建一次 */
             if (!ensureTarget(newest->depth, 512, 288, GL_RGBA8, true)) return;
             depthGlPipeDepthToTexture(newest->depth.tex, newest->depth.w, newest->depth.h, gDepthInvert.load());
+            {
+                /* 每 120 帧读回一个像素，确认深度真的落进纹理（不是全 0） */
+                static int probeTick = 0;
+                if (++probeTick % 120 == 0) depthGlPipeProbeDepthTexture(newest->depth.tex, newest->depth.w, newest->depth.h);
+            }
             newest->depthReady = true;
             newest->depthMs = (long long) nowMs();
             c.ringLateMs.push_back((float) (newest->depthMs - newest->tsMs));
             if (c.ringLateMs.size() > 64) c.ringLateMs.erase(c.ringLateMs.begin());
+            static int pipeLog = 0;
+            if (++pipeLog % 60 == 0) {
+                LOGI_RAW("新管线：深度已写入槽 %lld（%dx%d），刷新 %d 次",
+                         (long long) newest->seq, newest->depth.w, newest->depth.h, pipeLog);
+            }
         }
         return;
     }
