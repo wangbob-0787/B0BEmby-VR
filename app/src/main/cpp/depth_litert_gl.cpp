@@ -362,9 +362,9 @@ Java_com_xxxx_emby_1vr_vr_VrNative_nativeDepthGlSelfTest(JNIEnv* env, jobject /*
   if (lrtModel != nullptr) api.destroyModel(lrtModel);
   if (options != nullptr) api.destroyOptions(options);
   if (lrtEnv != nullptr) api.destroyEnvironment(lrtEnv);
-  if (inBo != 0) glDeleteBuffers(1, &inBo);
-  if (outBo != 0) glDeleteBuffers(1, &outBo);
-  egl.destroy();
+  // EGL 上下文与 GL 缓冲故意不销毁：LiteRT 的 GPU 环境会长期持有这个上下文，
+  // 销毁后它内部的线程再访问就会 SIGSEGV（2026-11-30 实机三次崩溃，render thread / GC 线程）。
+  // 自检只跑一次，进程退出时随进程回收，代价是几 MB 浪费。
 
   gLastResult = out;
   LOGI("%s", out);

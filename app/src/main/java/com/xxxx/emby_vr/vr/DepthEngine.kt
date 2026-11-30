@@ -324,12 +324,11 @@ object DepthEngine {
                 VrNative.setDepthInputSize(inW, inH)
                 if (VrTuning.depthGlTest == 1) {
                     // 一次装包把要对比的模型都跑一遍：4XVR 的三份 fp16（512 普通 / 512 gl / 256）都在 assets/models 下
-                    val testAssets = if (VrTuning.depthGlModel.isNotEmpty())
-                        listOf("models/" + VrTuning.depthGlModel)
-                    else listOf(
-                        "models/zipdepth_512x288_fp16.tflite",
-                        "models/zipdepth_512x288_gl_fp16.tflite",
-                        "models/zipdepth_256x256_fp16.tflite",
+                    // 一次只测一份：每份都会建立一个 EGL 上下文且不销毁（见 native 注释），
+                    // 多份连跑会把显存/上下文堆死。用 depth_gl_model 指定要测的那份。
+                    val testAssets = listOf(
+                        if (VrTuning.depthGlModel.isNotEmpty()) "models/" + VrTuning.depthGlModel
+                        else "models/zipdepth_512x288_fp16.tflite"
                     )
                     Thread({
                         for (testAsset in testAssets) {
