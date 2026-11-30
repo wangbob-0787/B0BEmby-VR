@@ -815,7 +815,8 @@ const char* kDepthQuadFs =
     "  float raw = d[sy * 512 + sx];\n"
     "  float dep = clamp((raw - uSpanLo) / max(uSpanHi - uSpanLo, 0.02), 0.0, 1.0);\n"
     "  if (uInvert != 0) dep = 1.0 - dep;\n"
-    "  fragColor = vec4(0.5, 0.5, 0.5, dep);\n"
+    "  fragColor = vec4(dep, dep, dep, dep);\n"   // 四通道同值：显示侧取 RGB 或 A 都一致
+
     "}\n";
 
 GLuint compileCompute(const char* src) {
