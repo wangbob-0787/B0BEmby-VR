@@ -8184,6 +8184,23 @@ void pushRingFrame(VrContext &c, GLuint oesSrc) {
 
 /** 收下环里的深度结果（按帧序号落槽），并记下这一帧的迟到量 */
 void applyRingDepth(VrContext &c) {
+    if (depthGlPipeMode() == 2) {
+        /* 新管线（S2/S3）：深度已经在显卡上算完、存在输出 SSBO；
+         * 这里把它落进"最新一帧还没有深度"的槽，语义与老路径"环满时沿用旧深度"一致。 */
+        RingSlot *newest = nullptr;
+        for (RingSlot &s : c.ringSlots) {
+            if (!s.hasFrame || s.depthReady) continue;
+            if (newest == nullptr || s.tsMs > newest->tsMs) newest = &s;
+        }
+        if (newest != nullptr && newest->depth.tex != 0) {
+            depthGlPipeDepthToTexture(newest->depth.tex, newest->depth.w, newest->depth.h, gDepthInvert.load());
+            newest->depthReady = true;
+            newest->depthMs = (long long) nowMs();
+            c.ringLateMs.push_back((float) (newest->depthMs - newest->tsMs));
+            if (c.ringLateMs.size() > 64) c.ringLateMs.erase(c.ringLateMs.begin());
+        }
+        return;
+    }
     {
         std::vector<float> fb;
         int fw = 0, fh = 0;
