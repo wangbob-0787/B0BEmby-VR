@@ -630,6 +630,9 @@ object VrTuning {
     /** 显卡缓冲零拷贝推理自检开关（depth_gl_test）：1 = 模型初始化后跑一次并打日志 */
     var depthGlTest: Int = 0
 
+    /** 自检专用模型（depth_gl_model）：空 = 用当前播放模型；填文件名则从 assets/models/ 取 */
+    var depthGlModel: String = ""
+
     /** 补洞搜索半径（画面像素，2~96，默认 24）：洞宽≈视差量，太小跨不过洞、太大会啃到前景 */
     const val KEY_STEREO_FILL_PX = 68
 
@@ -1458,6 +1461,10 @@ object VrTuning {
                 it >= 2 -> "2（采样 1/4）"
                 else -> "关（原样）"
             }
+        }
+        raw["depth_gl_model"]?.trim()?.let {
+            depthGlModel = it
+            if (it.isNotEmpty()) applied += "自检模型 $it"
         }
         raw["depth_gl_test"]?.toIntOrNull()?.let {
             depthGlTest = if (it != 0) 1 else 0

@@ -323,10 +323,12 @@ object DepthEngine {
                     "输出 ${outW}x${outH}，$backendName")
                 VrNative.setDepthInputSize(inW, inH)
                 if (VrTuning.depthGlTest == 1) {
-                    Log.i(TAG, "显卡缓冲自检：开始（模型 ${asset.substringAfterLast('/')}）")
+                    val testAsset = if (VrTuning.depthGlModel.isNotEmpty())
+                        "models/" + VrTuning.depthGlModel else asset
+                    Log.i(TAG, "显卡缓冲自检：开始（模型 ${testAsset.substringAfterLast('/')}）")
                     Thread({
                         val text = try {
-                            val bytes = context.assets.open(asset).use { it.readBytes() }
+                            val bytes = context.assets.open(testAsset).use { it.readBytes() }
                             VrNative.nativeDepthGlSelfTest(bytes, 20)
                         } catch (t: Throwable) {
                             "自检异常：${t.message}"
