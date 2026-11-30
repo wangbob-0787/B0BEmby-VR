@@ -1040,6 +1040,44 @@ Java_com_xxxx_emby_1vr_vr_VrNative_nativeSetDepthGlPipe(JNIEnv* /*env*/, jobject
 }
 
 
+// 渲染线程：把整张深度纹理读回来存成 PGM，用来数"到底有多少行有内容"
+extern "C" void depthGlPipeDumpTexture(unsigned int tex, int w, int h) {
+  if (tex == 0 || w <= 0 || h <= 0) return;
+  static GLuint fbo = 0;
+  if (fbo == 0) glGenFramebuffers(1, &fbo);
+  GLint prev = 0;
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  glFinish();
+  std::vector<unsigned char> px((size_t) w * h * 4, 0);
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+  glBindFramebuffer(GL_FRAMEBUFFER, (GLuint) prev);
+  int rowsWith = 0;
+  for (int y = 0; y < h; y++) {
+    bool any = false;
+    for (int x = 0; x < w; x++) {
+      if (px[(size_t)(y * w + x) * 4 + 3] != 0) { any = true; break; }
+    }
+    if (any) rowsWith++;
+  }
+  LOGI("纹理整幅：%dx%d 有内容行数=%d/%d", w, h, rowsWith, h);
+  if (FILE* f = fopen("/sdcard/Android/data/com.xxxx.emby_vr/files/depth_tex.pgm", "wb")) {
+    if (fprintf(f, "P5\n%d %d\n255\n", w, h) > 0) {
+      for (int y = 0; y < h; y++) {
+        std::vector<unsigned char> row((size_t) w);
+        for (int x = 0; x < w; x++) row[(size_t) x] = px[(size_t)(y * w + x) * 4 + 3];
+        fwrite(row.data(), 1, row.size(), f);
+      }
+    }
+    fclose(f);
+    LOGI("纹理整幅已存 → depth_tex.pgm");
+  } else {
+    LOGE("纹理整幅存图失败");
+  }
+}
+
 // 渲染线程：深度纹理写完后读回中心一个像素，确认里面真的有深度值
 extern "C" void depthGlPipeProbeDepthTexture(unsigned int tex, int w, int h) {
   if (tex == 0 || w <= 0 || h <= 0) return;

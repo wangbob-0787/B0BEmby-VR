@@ -52,6 +52,7 @@ extern "C" void depthGlPipeDepthToTexture(unsigned int dstTex, int dstW, int dst
 extern "C" int depthGlPipeMode();
 extern "C" void depthGlPipeNotifyFrame();
 extern "C" void depthGlPipeProbeDepthTexture(unsigned int tex, int w, int h);
+extern "C" void depthGlPipeDumpTexture(unsigned int tex, int w, int h);
 extern "C" int depthGlPipeReadOutput(float* dst, int maxCount);
 extern "C" int depthGlPipeOutSeq();
 #include <EGL/eglext.h>
@@ -8227,6 +8228,10 @@ void applyRingDepth(VrContext &c) {
         }
         if (newest != nullptr) {
             if (!ensureTarget(newest->depth, 512, 288, GL_RGBA8, true)) return;
+            {
+                static int dumpTick = 0;
+                if (++dumpTick % 200 == 0) depthGlPipeDumpTexture(newest->depth.tex, newest->depth.w, newest->depth.h);
+            }
             depthGlPipeDepthToTexture(newest->depth.tex, newest->depth.w, newest->depth.h, gDepthInvert.load());
             newest->depthReady = true;
             newest->depthMs = (long long) nowMs();
