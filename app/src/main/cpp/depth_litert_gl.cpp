@@ -531,8 +531,8 @@ std::atomic<bool> gSharedStartRequested{false};
 std::atomic<bool> gSharedReady{false};
 std::atomic<int> gFramePending{0};   // 渲染线程置，推理线程消费：有新画面才算一次
 std::atomic<int> gOutSeq{0};         // 推理线程每出一帧结果 +1（渲染侧据此决定是否读回）
-constexpr int kPipeInW = 512;   // 模型输入/输出宽
-constexpr int kPipeInH = 288;
+constexpr int kPipeInW = 256;   // 模型输入/输出宽（256 档为方形）
+constexpr int kPipeInH = 256;
 std::atomic<float> gPipeSpanLo{0.f};   // 模型输出 2% 分位
 std::atomic<float> gPipeSpanHi{1.f};   // 模型输出 98% 分位
 std::atomic<int> gSharedFrames{0};
@@ -816,14 +816,15 @@ const char* kScaleShader =
     "#version 310 es\n"
     "layout(local_size_x=16, local_size_y=16) in;\n"
     "uniform sampler2D uSrc;\n"
+    "uniform ivec2 uInSize;\n"
     "layout(std430, binding=0) writeonly buffer Dst { float v[]; };\n"
     "void main(){\n"
     "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
-    "  if (p.x >= 512 || p.y >= 288) return;\n"
+    "  if (p.x >= uInSize.x || p.y >= uInSize.y) return;\n"
     // 抓帧纹理第 0 行是画面底部（GL 惯例），模型要顶行在前，这里翻一次
-    "  vec2 uv = vec2((float(p.x) + 0.5) / 512.0, 1.0 - (float(p.y) + 0.5) / 288.0);\n"
+    "  vec2 uv = vec2((float(p.x) + 0.5) / float(uInSize.x), 1.0 - (float(p.y) + 0.5) / float(uInSize.y));\n"
     "  vec3 c = textureLod(uSrc, uv, 0.0).rgb;\n"
-    "  int i = (p.y * 512 + p.x) * 3;\n"
+    "  int i = (p.y * uInSize.x + p.x) * 3;\n"
     "  v[i] = c.r; v[i+1] = c.g; v[i+2] = c.b;\n"
     "}\n";
 
@@ -972,6 +973,7 @@ extern "C" bool depthGlPipeGlEnsure() {
 extern "C" void depthGlPipeScaleFrame(GLuint srcTex) {
   if (!gPipeGlReady || srcTex == 0) return;
   glUseProgram(gPipeScaleProg);
+  glUniform2i(glGetUniformLocation(gPipeScaleProg, "uInSize"), kPipeInW, kPipeInH);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, srcTex);
   glUniform1i(glGetUniformLocation(gPipeScaleProg, "uSrc"), 0);
@@ -1161,10 +1163,11 @@ const char* kNormShader =
     "layout(binding=1, r32f) writeonly uniform highp image2D normalizedDepth;\n"
     "uniform vec4 uNormal;\n"   // x=下界 y=上界 z=平滑系数(1=不平滑) w=是否取反
     "uniform int uFirst;\n"     // 1 = 第一帧（不读上一帧）
+    "uniform ivec2 uInSize;\n"
     "void main(){\n"
     "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
-    "  if (p.x >= 512 || p.y >= 288) return;\n"
-    "  float v = depth[p.y * 512 + p.x];\n"
+    "  if (p.x >= uInSize.x || p.y >= uInSize.y) return;\n"
+    "  float v = depth[p.y * uInSize.x + p.x];\n"
     "  float span = max(uNormal.y - uNormal.x, max(1e-6, abs(uNormal.x) * 1e-5));\n"
     "  float r = clamp((v - uNormal.x) / span, 0.0, 1.0);\n"
     "  if (uNormal.w > 0.5) r = 1.0 - r;\n"
@@ -1220,6 +1223,7 @@ extern "C" void depthGlPipeNormDepth(GLuint dstTex, GLuint prevTex, float lo, fl
   glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gPipeOutSsbo);
   glUniform4f(glGetUniformLocation(gNormProg, "uNormal"), lo, hi, smooth, invert ? 1.f : 0.f);
   glUniform1i(glGetUniformLocation(gNormProg, "uFirst"), first);
+  glUniform2i(glGetUniformLocation(gNormProg, "uInSize"), kPipeInW, kPipeInH);
   glDispatchCompute((kPipeInW + 15) / 16, (kPipeInH + 15) / 16, 1);
   glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
   glUseProgram(0);

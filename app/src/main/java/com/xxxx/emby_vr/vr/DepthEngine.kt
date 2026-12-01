@@ -39,6 +39,8 @@ object DepthEngine {
         // 2 = 4XVR 包里那份 512×288 的 gl 变体：同为 fp16，显卡缓冲下实测 28.0 ms，
         // 我们原来那份同尺寸 fp16 是 42.3 ms（2026-11-30 同机同后端 20 次均值）。
         if (m == 2) return "models/zipdepth_512x288_gl_fp16.tflite"
+        /* 3 = 256 方形 fp16：4XVR 日常那档，推理耗时约为 512 的一半 */
+        if (m == 3) return "models/zipdepth_256x256_fp16.tflite"
         val fp16 = when (m) {
             0 -> false
             1 -> true
