@@ -7063,7 +7063,14 @@ bool ensureImageTexture(RenderTarget &t, int w, int h, GLint internalFormat) {
     glGenTextures(1, &tex);
     if (tex == 0) return false;
     glBindTexture(GL_TEXTURE_2D, tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, w, h, 0, GL_RED, GL_FLOAT, nullptr);
+    /* 必须用不可变存储：这张图要被 glBindImageTexture 挂成着色器图像、
+     * 由计算程序按像素直写。GLES 3.1 规定图像单元只能用于不可变存储的纹理
+     *（Khronos glBindImageTexture 页；ARM 的 compute 教程同一条），用
+     * glTexImage2D 建的普通纹理绑定会报 GL_INVALID_OPERATION，随后的写入
+     * 全部被丢弃，且不产生新的错误 —— 表现为“不报错但整张图是零”。 */
+    glTexStorage2D(GL_TEXTURE_2D, 1, internalFormat, w, h);
+    const float zero = 0.f;
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RED, GL_FLOAT, &zero);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

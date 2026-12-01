@@ -1206,7 +1206,10 @@ extern "C" void depthGlPipeNormDepth(GLuint dstTex, GLuint prevTex, float lo, fl
   if (dummy == 0) {
     glGenTextures(1, &dummy);
     glBindTexture(GL_TEXTURE_2D, dummy);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, 1, 1, 0, GL_RED, GL_FLOAT, nullptr);
+    /* 同一条限制：图像单元只能用不可变存储，兜底图也一样，否则绑定就报无效操作 */
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32F, 1, 1);
+    const float zero = 0.f;
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RED, GL_FLOAT, &zero);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -1326,6 +1329,9 @@ extern "C" void depthGlPipeProbeTexture(GLuint tex, const char* tag) {
   glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &texW);
   glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &texH);
   glBindTexture(GL_TEXTURE_2D, 0);
+  /* 先清掉此前累积的错误，才能保证后面读到的错误码确实来自这次读回 */
+  while (glGetError() != GL_NO_ERROR) {
+  }
   GLint prevFbo = 0;
   GLint prevVp[4] = {0, 0, 0, 0};
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
