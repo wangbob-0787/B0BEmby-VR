@@ -57,6 +57,7 @@ extern "C" int depthGlPipeReadOutput(float* dst, int maxCount);
 extern "C" int depthGlPipeOutSeq();
 extern "C" void depthGlPipeNormDepth(unsigned int dstTex, unsigned int prevTex, float lo, float hi, float smooth, int invert, int first);
 extern "C" void depthGlPipeProbeTexture(unsigned int tex, const char* tag);
+extern "C" void depthGlPipeGetSpan(float* lo, float* hi);
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -8251,7 +8252,12 @@ void applyRingDepth(VrContext &c) {
             /* 照 4XVR：单通道 R32F + 计算程序直写，不绑帧缓冲（不存在同图既读又写） */
             if (!ensureImageTexture(s2.depth, 512, 288, GL_R32F)) return;
             static GLuint lastDepthTex = 0;
-            depthGlPipeNormDepth(s2.depth.tex, lastDepthTex, 0.05f, 0.10f, 0.85f, gDepthInvert.load(),
+            /* 区间用当帧的 2%/98% 分位（推理线程每 20 次刷新一次），不再写死。
+             * 写死的那对数（0.05~0.10）与实际分布（约 0.002~0.11）差得太远，
+             * 绝大多数像素被压成 0 或 1，深度图退化成二值。 */
+            float spanLo = 0.f, spanHi = 1.f;
+            depthGlPipeGetSpan(&spanLo, &spanHi);
+            depthGlPipeNormDepth(s2.depth.tex, lastDepthTex, spanLo, spanHi, 0.85f, gDepthInvert.load(),
                                  lastDepthTex == 0 ? 1 : 0);
             depthGlPipeProbeTexture(s2.depth.tex, "环主路");
             lastDepthTex = s2.depth.tex;
@@ -8276,7 +8282,9 @@ void applyRingDepth(VrContext &c) {
         if (newest != nullptr) {
             if (!ensureImageTexture(newest->depth, 512, 288, GL_R32F)) return;
             static GLuint lastDepthTex2 = 0;
-            depthGlPipeNormDepth(newest->depth.tex, lastDepthTex2, 0.05f, 0.10f, 0.85f, gDepthInvert.load(),
+            float spanLo2 = 0.f, spanHi2 = 1.f;
+            depthGlPipeGetSpan(&spanLo2, &spanHi2);
+            depthGlPipeNormDepth(newest->depth.tex, lastDepthTex2, spanLo2, spanHi2, 0.85f, gDepthInvert.load(),
                                  lastDepthTex2 == 0 ? 1 : 0);
             depthGlPipeProbeTexture(newest->depth.tex, "环兜底");
             lastDepthTex2 = newest->depth.tex;
