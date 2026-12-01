@@ -330,7 +330,9 @@ object DepthEngine {
                 // 显卡缓冲自检已移到独立进程（DepthSelfTestActivity，:depthtest）：
                 // 在主进程另建 EGL 上下文会让渲染线程 SIGSEGV（2026-11-30 实机三次）。
                 // S1：零拷贝管线预热——把模型交给渲染线程，由它在自己的上下文里建环境。
-                if (VrTuning.depthGlPipe > 0 && VrNative.loaded) {
+                /* 每次变化都通知，包括切回 0：以前只在 >0 时发，切回老管线时
+                 * 原生不知情、零拷贝推理继续跑，两条同时占显卡（2026-12-01 实测）。 */
+                if (VrNative.loaded) {
                     VrNative.nativeSetDepthGlPipe(VrTuning.depthGlPipe)
                 }
                 if (VrTuning.depthGlPipe >= 1 && VrNative.loaded) {
