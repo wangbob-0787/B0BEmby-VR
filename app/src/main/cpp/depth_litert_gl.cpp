@@ -1185,7 +1185,19 @@ extern "C" void depthGlPipeNormDepth(GLuint dstTex, GLuint prevTex, float lo, fl
     return;
   }
   glUseProgram(gNormProg);
-  glBindImageTexture(0, prevTex != 0 ? prevTex : dstTex, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
+  /* 上一帧的图与这一帧的目标必须是两张不同的图：同一张同时挂读取和写入单元，
+   * 驱动视为冲突，结果不可控（实测表现为内容不更新、一闪一黑）。4XVR 也是双图轮换。 */
+  static GLuint dummy = 0;
+  if (dummy == 0) {
+    glGenTextures(1, &dummy);
+    glBindTexture(GL_TEXTURE_2D, dummy);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, 1, 1, 0, GL_RED, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D, 0);
+  }
+  GLuint prev = (prevTex != 0 && prevTex != dstTex) ? prevTex : dummy;
+  glBindImageTexture(0, prev, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
   glBindImageTexture(1, dstTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
   glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gPipeOutSsbo);
   glUniform4f(glGetUniformLocation(gNormProg, "uNormal"), lo, hi, smooth, invert ? 1.f : 0.f);

@@ -8242,7 +8242,10 @@ void applyRingDepth(VrContext &c) {
              *（读回版每次都重建，画面完全正常）。 */
             /* 照 4XVR：单通道 R32F + 计算程序直写，不绑帧缓冲（不存在同图既读又写） */
             if (!ensureImageTexture(s2.depth, 512, 288, GL_R32F)) return;
-            depthGlPipeNormDepth(s2.depth.tex, 0, 0.05f, 0.10f, 1.0f, gDepthInvert.load(), 1);
+            static GLuint lastDepthTex = 0;
+            depthGlPipeNormDepth(s2.depth.tex, lastDepthTex, 0.05f, 0.10f, 0.85f, gDepthInvert.load(),
+                                 lastDepthTex == 0 ? 1 : 0);
+            lastDepthTex = s2.depth.tex;
             s2.depthReady = true;
             s2.depthMs = (long long) nowMs();
             c.ringLateMs.push_back((float) (s2.depthMs - s2.tsMs));
@@ -8263,7 +8266,10 @@ void applyRingDepth(VrContext &c) {
         }
         if (newest != nullptr) {
             if (!ensureImageTexture(newest->depth, 512, 288, GL_R32F)) return;
-            depthGlPipeNormDepth(newest->depth.tex, 0, 0.05f, 0.10f, 1.0f, gDepthInvert.load(), 1);
+            static GLuint lastDepthTex2 = 0;
+            depthGlPipeNormDepth(newest->depth.tex, lastDepthTex2, 0.05f, 0.10f, 0.85f, gDepthInvert.load(),
+                                 lastDepthTex2 == 0 ? 1 : 0);
+            lastDepthTex2 = newest->depth.tex;
             newest->depthReady = true;
             newest->depthMs = (long long) nowMs();
         }
