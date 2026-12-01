@@ -616,6 +616,9 @@ object VrTuning {
     const val KEY_STEREO_NEWTON = 67
     const val KEY_SHOW_DEPTH = 81
 
+    /** 深度计算是否走点 15 远程（1=远程）。原生用它决定要不要跑本地零拷贝推理 */
+    const val KEY_DEPTH_REMOTE = 82
+
     /**
      * 远程深度回传精度（调参 depth_bits）：8 = JPEG 约 5KB，16 = uint16+zlib（压缩后约 280KB，
      * 头显侧要 inflate），32 = 原始 float32（每帧 590KB，不解压）。8 位以外的档位要求纹理同步换格式。
@@ -1145,6 +1148,7 @@ object VrTuning {
         }
         raw["depth_remote"]?.toIntOrNull()?.let {
             depthRemote = if (it == 1) 1 else 0
+            VrNative.setTuning(KEY_DEPTH_REMOTE, depthRemote.toFloat())
             applied += "深度计算 ${if (depthRemote == 1) "点 15 远程" else "头显本地"}"
         }
         raw["depth_remote_host"]?.trim()?.takeIf { it.isNotEmpty() }?.let {

@@ -3901,6 +3901,10 @@ std::atomic<int> gDepthInputH{0};
  */
 std::atomic<int> gDepthMsFloor{0};
 std::atomic<int> gDepthInvert{0};   // 深度的近远方向（1 = 用之前取反）
+/* 深度计算是否走点 15 远程：远程一开，本地零拷贝推理必须停，否则两路同时写同一张图 */
+std::atomic<int> gDepthRemote{0};
+/** 本地零拷贝（显卡直写）这条要不要跑：管线选 2 且深度不走远程 */
+static inline bool localZeroCopy() { return depthGlPipeMode() == 2 && gDepthRemote.load() == 0; }
 /* 深度精度：0 = 8 位（RGBA8），1 = 半浮点 R16F，2 = 浮点 R32F。由客户端随帧告知。 */
 std::atomic<int> gDepthPrecision{0};
 static jobject gDepthSink = nullptr;      // DepthEngine 单例的全局引用
@@ -7334,7 +7338,7 @@ void main() {
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     }
     const double readT0 = nowMs();
-    if (depthGlPipeMode() == 2 && depthGlPipeGlEnsure()) {
+    if (localZeroCopy() && depthGlPipeGlEnsure()) {
         /* S2：不再读回内存，直接把这帧（已在 depthGrabTex 里，正好是模型输入尺寸）写进输入 SSBO */
         depthGlPipeScaleFrame(c.depthGrabTex);
         gPipeGrabSeq.store(seq);    /* 记下这是哪一帧，深度回来时要贴回同一槽 */
@@ -7795,7 +7799,7 @@ void main() {
     if (pipe.upModeLoc >= 0) glUniform1i(pipe.upModeLoc, gStereoUpMode.load());
     {
         GLint srcr = glGetUniformLocation(pipe.prog, "uSrcR");
-        if (srcr >= 0) glUniform1i(srcr, depthGlPipeMode() == 2 ? 1 : 0);
+        if (srcr >= 0) glUniform1i(srcr, localZeroCopy() ? 1 : 0);
     }
     if (pipe.sharpLoc >= 0) glUniform1f(pipe.sharpLoc, gStereoSharp.load());
     if (pipe.edgeSigmaLoc >= 0) glUniform1f(pipe.edgeSigmaLoc, gStereoEdgeSigma.load());
@@ -7927,7 +7931,7 @@ void uploadDepthIfFresh(VrContext &c) {
     long long seq = -1;
     if (!takeDepthResult(buf, &w, &h, &seq)) return;
     if (seq >= 0) return;    // 环里的结果，环那条路自己收
-    if (depthGlPipeMode() == 2 && c.depth.tex != 0) {
+    if (localZeroCopy() && c.depth.tex != 0) {
         /* S3：深度结果不回内存，直接从模型输出 SSBO 写成深度纹理 */
         depthGlPipeDepthToTexture(c.depth.tex, c.depth.w, c.depth.h, gDepthInvert.load());
         c.depthUpDirty = true;
@@ -8238,7 +8242,7 @@ void pushRingFrame(VrContext &c, GLuint oesSrc) {
 
 /** 收下环里的深度结果（按帧序号落槽），并记下这一帧的迟到量 */
 void applyRingDepth(VrContext &c) {
-    if (depthGlPipeMode() == 2) {
+    if (localZeroCopy()) {
         /* 显存直写：深度 40~60 毫秒才更新一次，只有推理产出新结果时才写一次；
          * 写入用"全屏四边形 + 片元着色器"，RGB=这一帧的低分画面（引导用）、A=深度。
          * 行序：目标 v=0 是顶部，模型输出与输入画面都是顶行在前，所以这里不翻。 */
@@ -11512,6 +11516,14 @@ Java_com_xxxx_emby_1vr_vr_VrNative_nativeSetTuning(JNIEnv *env, jobject /* this 
                 VLOGI("调参 → 银幕显示深度图 %s", value >= 0.5f ? "开" : "关");
             }
             break;
+        case 82: {
+            /* 远程深度：开了就走"上传进图"那条老写入路，本地零拷贝推理停掉，
+             * 免得两路同时往同一张深度图里写。远程那侧靠 Kotlin 的 DepthEngine。 */
+            const bool remote = value >= 0.5f;
+            gDepthRemote.store(remote ? 1 : 0);
+            VLOGI("调参 → 深度计算 %s", remote ? "点 15 远程（本地零拷贝推理停）" : "头显本地");
+            break;
+        }
         case 66: {
             const int d = (int) value;
             gStereoOcclDiv.store(d >= 4 ? 4 : (d >= 2 ? 2 : 1));
