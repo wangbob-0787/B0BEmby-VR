@@ -673,6 +673,21 @@ void sharedInferLoop(EGLDisplay dpy, EGLContext ctx, EGLSurface surf) {
           float hi = (float) hiBucket / (kBuckets - 1);
           if (hi - lo < 0.02f) hi = lo + 0.02f;
           depthGlPipeSetSpan(lo, hi);
+          /* 全幅分布：与写入时实际用的区间对账。
+           * 之前写入方传的是写死的 0.05/0.10，只有老的那条函数读这里算出的分位 */
+          {
+            float fmn = 1e9f, fmx = -1e9f;
+            double facc = 0;
+            for (float v : outHost) {
+              if (!(v >= 0.f) || v > 1.f) continue;
+              if (v < fmn) fmn = v;
+              if (v > fmx) fmx = v;
+              facc += v;
+            }
+            const float fmean = counted > 0 ? (float) (facc / counted) : 0.f;
+            LOGE("全幅分布：min=%.4f max=%.4f 均值=%.4f｜2%%分位=%.3f 98%%分位=%.3f（写入方当前传 0.050/0.100）",
+                 fmn, fmx, fmean, lo, hi);
+          }
         }
       }
       /* 探针：把输出 SSBO 的前 4096 个 float 读回来，确认模型真的写进了这块缓冲 */
@@ -1205,4 +1220,161 @@ extern "C" void depthGlPipeNormDepth(GLuint dstTex, GLuint prevTex, float lo, fl
   glDispatchCompute((kPipeInW + 15) / 16, (kPipeInH + 15) / 16, 1);
   glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
   glUseProgram(0);
+}
+
+// ============================================================================
+// 诊断：把写进去的深度纹理读回来。
+//
+// 为什么不直接读那张 R32F：把浮点纹理当颜色附件要驱动支持，1899 实测不支持
+//（整张图直接建失败，连读的机会都没有）。这里改成画一次 64×36 的八位图再读
+// 像素 —— 八位颜色附件到处都支持，不写文件、不要权限，只出日志。
+// ============================================================================
+namespace {
+const char* kProbeVs =
+    "#version 300 es\n"
+    "layout(location=0) in vec2 aPos;\n"
+    "out vec2 vUv;\n"
+    "void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+const char* kProbeFs =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "in vec2 vUv;\n"
+    "uniform sampler2D uSrc;\n"
+    "out vec4 o;\n"
+    "void main(){ float d = texture(uSrc, vUv).r; o = vec4(d, d, d, 1.0); }\n";
+constexpr int kProbeW = 64;
+constexpr int kProbeH = 36;
+GLuint gProbeProg = 0, gProbeFbo = 0, gProbeTex = 0, gProbeVao = 0, gProbeVbo = 0;
+}  // namespace
+
+extern "C" void depthGlPipeGetSpan(float* lo, float* hi) {
+  if (lo) *lo = gPipeSpanLo.load();
+  if (hi) *hi = gPipeSpanHi.load();
+}
+
+static bool probeEnsure() {
+  if (gProbeProg != 0) return true;
+  auto make = [](GLenum t, const char* src) -> GLuint {
+    GLuint s = glCreateShader(t);
+    glShaderSource(s, 1, &src, nullptr);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+      char log[512];
+      glGetShaderInfoLog(s, sizeof(log), nullptr, log);
+      LOGE("读回诊断：着色器编译失败 %s", log);
+      glDeleteShader(s);
+      return 0;
+    }
+    return s;
+  };
+  GLuint vs = make(GL_VERTEX_SHADER, kProbeVs);
+  GLuint fs = make(GL_FRAGMENT_SHADER, kProbeFs);
+  if (vs == 0 || fs == 0) return false;
+  gProbeProg = glCreateProgram();
+  glAttachShader(gProbeProg, vs);
+  glAttachShader(gProbeProg, fs);
+  glLinkProgram(gProbeProg);
+  glDeleteShader(vs);
+  glDeleteShader(fs);
+  GLint ok = 0;
+  glGetProgramiv(gProbeProg, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    char log[512];
+    glGetProgramInfoLog(gProbeProg, sizeof(log), nullptr, log);
+    LOGE("读回诊断：链接失败 %s", log);
+    return false;
+  }
+  glGenTextures(1, &gProbeTex);
+  glBindTexture(GL_TEXTURE_2D, gProbeTex);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kProbeW, kProbeH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glGenFramebuffers(1, &gProbeFbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, gProbeFbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gProbeTex, 0);
+  const GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  if (st != GL_FRAMEBUFFER_COMPLETE) {
+    LOGE("读回诊断：FBO 不完整 0x%x", st);
+    return false;
+  }
+  glGenVertexArrays(1, &gProbeVao);
+  glGenBuffers(1, &gProbeVbo);
+  glBindVertexArray(gProbeVao);
+  glBindBuffer(GL_ARRAY_BUFFER, gProbeVbo);
+  const float quad[8] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f};
+  glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+  glBindVertexArray(0);
+  glBindBuffer(GL_ARRAY_BUFFER, 0);
+  return true;
+}
+
+/** 渲染线程：把刚写完的深度纹理缩小画一张八位图、读回像素，打印取值范围。 */
+extern "C" void depthGlPipeProbeTexture(GLuint tex, const char* tag) {
+  static int calls = 0;
+  if (tex == 0 || !probeEnsure()) return;
+  if (++calls % 60 != 1) return;
+  GLint texW = 0, texH = 0;
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &texW);
+  glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &texH);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  GLint prevFbo = 0;
+  GLint prevVp[4] = {0, 0, 0, 0};
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+  glGetIntegerv(GL_VIEWPORT, prevVp);
+  const GLboolean scissorOn = glIsEnabled(GL_SCISSOR_TEST);
+  const GLboolean blendOn = glIsEnabled(GL_BLEND);
+  const GLboolean depthOn = glIsEnabled(GL_DEPTH_TEST);
+  const GLboolean stencilOn = glIsEnabled(GL_STENCIL_TEST);
+  GLboolean mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+  glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+  if (scissorOn) glDisable(GL_SCISSOR_TEST);
+  if (blendOn) glDisable(GL_BLEND);
+  if (depthOn) glDisable(GL_DEPTH_TEST);
+  if (stencilOn) glDisable(GL_STENCIL_TEST);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glBindFramebuffer(GL_FRAMEBUFFER, gProbeFbo);
+  glViewport(0, 0, kProbeW, kProbeH);
+  glUseProgram(gProbeProg);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glUniform1i(glGetUniformLocation(gProbeProg, "uSrc"), 0);
+  glBindVertexArray(gProbeVao);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  unsigned char px[kProbeW * kProbeH * 4];
+  memset(px, 0, sizeof(px));
+  glReadPixels(0, 0, kProbeW, kProbeH, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  const GLenum err = glGetError();
+  glBindVertexArray(0);
+  glUseProgram(0);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, (GLuint) prevFbo);
+  glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+  if (scissorOn) glEnable(GL_SCISSOR_TEST);
+  if (blendOn) glEnable(GL_BLEND);
+  if (depthOn) glEnable(GL_DEPTH_TEST);
+  if (stencilOn) glEnable(GL_STENCIL_TEST);
+  glColorMask(mask[0], mask[1], mask[2], mask[3]);
+  int mn = 255, mx = 0, nz = 0;
+  long sum = 0;
+  for (int i = 0; i < kProbeW * kProbeH; i++) {
+    const int v = px[i * 4];
+    if (v < mn) mn = v;
+    if (v > mx) mx = v;
+    if (v != 0) nz++;
+    sum += v;
+  }
+  float slo = 0.f, shi = 0.f;
+  depthGlPipeGetSpan(&slo, &shi);
+  LOGE("读回诊断[%s] 第 %d 次：纹理 %u 实际 %dx%d｜读回 64x36 min=%d max=%d 均值=%.1f 非零 %d/%d err=0x%x｜分位 lo=%.3f hi=%.3f",
+       tag, calls, (unsigned) tex, texW, texH, mn, mx, sum / (float) (kProbeW * kProbeH), nz,
+       kProbeW * kProbeH, err, slo, shi);
 }

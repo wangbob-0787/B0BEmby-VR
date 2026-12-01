@@ -56,6 +56,7 @@ extern "C" void depthGlPipeDumpTexture(unsigned int tex, int w, int h);
 extern "C" int depthGlPipeReadOutput(float* dst, int maxCount);
 extern "C" int depthGlPipeOutSeq();
 extern "C" void depthGlPipeNormDepth(unsigned int dstTex, unsigned int prevTex, float lo, float hi, float smooth, int invert, int first);
+extern "C" void depthGlPipeProbeTexture(unsigned int tex, const char* tag);
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -8245,6 +8246,7 @@ void applyRingDepth(VrContext &c) {
             static GLuint lastDepthTex = 0;
             depthGlPipeNormDepth(s2.depth.tex, lastDepthTex, 0.05f, 0.10f, 0.85f, gDepthInvert.load(),
                                  lastDepthTex == 0 ? 1 : 0);
+            depthGlPipeProbeTexture(s2.depth.tex, "环主路");
             lastDepthTex = s2.depth.tex;
             s2.depthReady = true;
             s2.depthMs = (long long) nowMs();
@@ -8269,6 +8271,7 @@ void applyRingDepth(VrContext &c) {
             static GLuint lastDepthTex2 = 0;
             depthGlPipeNormDepth(newest->depth.tex, lastDepthTex2, 0.05f, 0.10f, 0.85f, gDepthInvert.load(),
                                  lastDepthTex2 == 0 ? 1 : 0);
+            depthGlPipeProbeTexture(newest->depth.tex, "环兜底");
             lastDepthTex2 = newest->depth.tex;
             newest->depthReady = true;
             newest->depthMs = (long long) nowMs();
@@ -8452,7 +8455,13 @@ void buildRingArtifacts(VrContext &c, RingSlot &s, int upW, int upH) {
      */
     const int div = stereoOcclDiv();
     const bool dense = gStereoEdgeDense.load() == 1;
+    static int upCalls = 0;
+    if (++upCalls % 60 == 1) {
+        LOGE("上采样诊断：第 %d 次进入（槽 seq=%lld，源 %dx%d → %dx%d，模式 %d）", upCalls,
+             (long long) s.seq, s.depth.w, s.depth.h, upW, upH, gStereoUpMode.load());
+    }
     renderDepthUpsample(c, s.depth.tex, 0, s.color.tex, false, upW, upH, c.ringUp);
+    depthGlPipeProbeTexture(c.ringUp.tex, "上采样输出");
     const int srcW = dense ? upW : s.depth.w;
     const int srcH = dense ? upH : s.depth.h;
     renderOffsets(c, dense ? c.ringUp.tex : s.depth.tex, srcW, srcH,
