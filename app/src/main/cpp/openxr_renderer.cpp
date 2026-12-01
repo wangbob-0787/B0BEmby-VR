@@ -7700,7 +7700,10 @@ void main() {
                  * 全分辨率亮度上。画面亮→暗的边界处斜率大，深度沿这条边界展开，
                  * 于是深度边缘贴住真实轮廓而不是糊成一片。
                  */
-                float g = luma(s.rgb);
+                /* 低分引导色：老管道的深度图里前三通道就是同一帧的低分画面，直接用；
+                 * 新管道（uSrcR=1）那张图只有深度、没有画面，改从本槽的画面纹理取
+                 *（同一 uv 映射），否则引导读到的是空，回归算不出权重。 */
+                float g = (uSrcR == 1) ? luma(texture(uColor, vUv * uUvScale + uUvBias).rgb) : luma(s.rgb);
                 float sv = (uSrcR == 1) ? s.r : s.a;
                 sw += ws;
                 sg += ws * g;
@@ -7709,7 +7712,8 @@ void main() {
                 sgd += ws * g * sv;
             } else {
                 /* 双边：权重 = 空间高斯 × 与高分辨率像素的色差高斯，只信颜色相近的邻点 */
-                vec3 cd = hi - s.rgb;
+                /* 双边模式同样不能用深度图里不存在的画面通道当色差基准 */
+                vec3 cd = hi - ((uSrcR == 1) ? texture(uColor, vUv * uUvScale + uUvBias).rgb : s.rgb);
                 float w = ws * exp(-dot(cd, cd) / (2.0 * uSigmaR * uSigmaR));
                 num += w * ((uSrcR == 1) ? s.r : s.a);
                 den += w;
