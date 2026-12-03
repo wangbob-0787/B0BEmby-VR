@@ -32,7 +32,8 @@ object PinyinIndex {
     private const val TAG = "B0BEmbyVR"
     private const val FILE_NAME = "pinyin_index.txt"
     private const val TABLE_ASSET = "pinyin_table.txt"
-    private const val PAGE_SIZE = 10000
+    // 10000 条一页约 4.6 MB，头显 Wi-Fi 慢时单页会顶到 45 秒读超时；2000 条一页稳得多。
+    private const val PAGE_SIZE = 2000
     private const val MAX_ITEMS = 200_000
     private const val MAX_AGE_MS = 7L * 24 * 3600 * 1000
 
@@ -137,6 +138,7 @@ object PinyinIndex {
                     Entry(id, name, initials, full)
                 }
                 start += page.size
+                Log.i(TAG, "拼音索引：第 ${start / PAGE_SIZE} 页 ${page.size} 条，累计 ${all.size}")
                 if (page.size < PAGE_SIZE) break
             }
 
