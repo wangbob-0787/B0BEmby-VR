@@ -1,5 +1,6 @@
 package com.xxxx.emby_vr.ui.components
 
+import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -104,13 +105,18 @@ fun SearchOverlay(
     var indexReady by remember { mutableStateOf(PinyinIndex.isReady()) }
     var indexBuilding by remember { mutableStateOf(false) }
     LaunchedEffect(keyboardOpen) {
-        if (!keyboardOpen || PinyinIndex.isReady()) {
-            indexReady = PinyinIndex.isReady()
+        indexReady = PinyinIndex.isReady()
+        if (!keyboardOpen || indexReady) {
+            indexBuilding = false
             return@LaunchedEffect
         }
+        // 建库放进程级后台跑：键盘关了也不会把建到一半的索引取消掉。
+        PinyinIndex.startBuild(context, repository)
         indexBuilding = true
-        runCatching { PinyinIndex.ensure(context, repository) }
-        indexBuilding = false
+        while (!PinyinIndex.isReady() && PinyinIndex.isBuilding()) {
+            delay(400)
+        }
+        indexBuilding = PinyinIndex.isBuilding()
         indexReady = PinyinIndex.isReady()
     }
 

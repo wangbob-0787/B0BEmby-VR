@@ -3,6 +3,10 @@ package com.xxxx.emby_vr.data
 import android.content.Context
 import android.util.Log
 import com.xxxx.emby_vr.data.repository.EmbyRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -71,6 +75,9 @@ object PinyinIndex {
     @Volatile
     private var building = false
 
+    /** 索引建立放在进程级作用域里跑：键盘关掉、搜索浮层销毁都不该把半途的索引建到一半扔掉。 */
+    private val buildScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     @Volatile
     private var ready = false
 
@@ -88,7 +95,6 @@ object PinyinIndex {
     suspend fun ensure(context: Context, repository: EmbyRepository, force: Boolean = false) {
         ensureTable(context)
         synchronized(lock) {
-            if (building) return
             val f = File(context.filesDir, FILE_NAME)
             if (!force && f.isFile && System.currentTimeMillis() - f.lastModified() < MAX_AGE_MS) {
                 if (entries.isEmpty() && loadFrom(f)) {
@@ -98,10 +104,9 @@ object PinyinIndex {
                 }
                 if (entries.isNotEmpty()) return
             }
-            building = true
         }
 
-        try {
+        run {
             val all = ArrayList<Entry>(4096)
             var start = 0
             while (all.size < MAX_ITEMS) {
@@ -143,10 +148,34 @@ object PinyinIndex {
             ready = entries.isNotEmpty()
             Log.i(TAG, "拼音索引：建好 ${entries.size} 条（原始 ${all.size} 条，已去重）")
             saveTo(File(context.filesDir, FILE_NAME))
-        } finally {
-            building = false
         }
     }
+
+    /**
+     * 后台开始建立索引（不跟随调用方的生命周期）。
+     *
+     * 之前是在搜索浮层的 LaunchedEffect 里直接 await `ensure`：键盘一关，
+     * 协程被取消，建到一半的索引白扔，而 UI 的「正在建立」状态还留在 true，
+     * 再打开就一直显示「正在建立…」。现在建立与轮询分开，关浮层不影响建库。
+     */
+    fun startBuild(context: Context, repository: EmbyRepository, force: Boolean = false) {
+        synchronized(lock) {
+            if (building) return
+            if (!force && ready && entries.isNotEmpty()) return
+            building = true
+        }
+        buildScope.launch {
+            try {
+                ensure(context, repository, force)
+            } catch (e: Exception) {
+                Log.w(TAG, "拼音索引：建立失败 ${e.message}")
+            } finally {
+                synchronized(lock) { building = false }
+            }
+        }
+    }
+
+    fun isBuilding(): Boolean = building
 
     /**
      * 输入字母 → 候选片名。
